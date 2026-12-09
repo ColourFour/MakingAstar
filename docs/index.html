@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MakingAstar — CAIE 9709 AI Tutor</title>
+
+  <!-- Pinned KaTeX -->
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css"
+    crossorigin="anonymous"
+  />
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js"
+    crossorigin="anonymous"
+  ></script>
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js"
+    crossorigin="anonymous"
+  ></script>
+
+  <!-- Pinned MathLive visual math keyboard -->
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/mathlive@0.104.2/dist/mathlive.min.js"
+    crossorigin="anonymous"
+  ></script>
+
+  <!-- Pinned Supabase JS v2 -->
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js"
+    crossorigin="anonymous"
+  ></script>
+
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./config.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <main id="auth-screen" class="auth-screen">
+    <section class="auth-card" aria-label="Sign in">
+      <div class="auth-brand">
+        <div class="brand-mark">A*</div>
+        <h1>MakingAstar</h1>
+      </div>
+      <p class="auth-subtitle">CAIE 9709 Pure Mathematics (P1 &amp; P3) Tutor</p>
+
+      <form id="login-form" autocomplete="on">
+        <div class="field">
+          <label for="login-username">Username</label>
+          <input
+            id="login-username"
+            name="username"
+            type="text"
+            placeholder="e.g. as-01 or a2-04"
+            autocomplete="username"
+            required
+          />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input
+            id="login-password"
+            name="password"
+            type="password"
+            placeholder="From your login slip"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+        <button id="login-btn" class="btn-primary" type="submit">Sign in</button>
+        <div id="login-error" class="form-error hidden" role="alert"></div>
+      </form>
+
+      <p class="auth-footnote">
+        Accounts are issued in class. Public signups are disabled.
+      </p>
+    </section>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar" aria-label="Sessions">
+      <div class="sidebar-top">
+        <div class="sidebar-brand">
+          <div class="sidebar-brand-left">
+            <div class="brand-mark">A*</div>
+            <span>MakingAstar</span>
+          </div>
+          <span id="sidebar-course-pill" class="pill accent">P1</span>
+        </div>
+        <button id="new-session-btn" class="btn-new-session" type="button">
+          <span>+</span>
+          <span>New Session</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section-label">Sessions</div>
+      <div id="session-list" class="session-list"></div>
+
+      <div class="sidebar-footer">
+        <div class="user-chip">
+          <span id="user-display-label" class="user-chip-name">—</span>
+          <span id="user-status-sub" class="user-chip-sub">Ready</span>
+        </div>
+        <button id="signout-btn" class="btn-ghost" type="button">Sign out</button>
+      </div>
+    </aside>
+
+    <section class="main-pane">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button
+            id="toggle-sidebar-btn"
+            class="icon-btn"
+            type="button"
+            aria-label="Toggle sidebar"
+            title="Toggle sidebar"
+          >
+            ☰
+          </button>
+          <span id="topbar-title" class="topbar-title">CAIE 9709 Tutor</span>
+        </div>
+        <div class="topbar-right">
+          <select id="paper-select" class="paper-select hidden" aria-label="Select paper">
+            <option value="P1">Paper 1 (P1)</option>
+            <option value="P3">Paper 3 (P3)</option>
+          </select>
+          <span id="stage-pill" class="pill hidden">Attempt</span>
+        </div>
+      </header>
+
+      <div id="status-banner" class="status-banner hidden" role="status"></div>
+
+      <div id="thread-scroll" class="thread-scroll">
+        <div id="thread-inner" class="thread-inner"></div>
+      </div>
+
+      <div class="composer-wrap">
+        <form id="composer-form" class="composer-box">
+          <!-- Collapsible MathLive Keyboard Drawer -->
+          <div id="math-drawer" class="math-drawer hidden">
+            <div class="math-shortcuts" aria-label="Quick math templates">
+              <button class="math-chip" type="button" data-latex="\frac{#@}{#?}">a/b</button>
+              <button class="math-chip" type="button" data-latex="^{#?}">xⁿ</button>
+              <button class="math-chip" type="button" data-latex="\sqrt{#@}">√x</button>
+              <button class="math-chip" type="button" data-latex="\int_{#?}^{#?} #0 \, dx">∫ dx</button>
+              <button class="math-chip" type="button" data-latex="\frac{d}{dx}\left(#@\right)">d/dx</button>
+              <button class="math-chip" type="button" data-latex="\pi">π</button>
+              <button class="math-chip" type="button" data-latex="\theta">θ</button>
+              <button class="math-chip" type="button" data-latex="\pm">±</button>
+              <button class="math-chip" type="button" data-latex="\le">≤</button>
+              <button class="math-chip" type="button" data-latex="\ge">≥</button>
+              <button class="math-chip" type="button" data-latex="\ln\left(#@\right)">ln</button>
+              <button class="math-chip" type="button" data-latex="e^{#?}">eˣ</button>
+            </div>
+            <math-field id="math-field" virtual-keyboard-mode="manual"></math-field>
+            <div class="math-drawer-actions">
+              <span class="math-drawer-hint">Build an expression visually, then insert it into your working.</span>
+              <div style="display:flex;gap:6px;">
+                <button id="math-clear-btn" class="btn-ghost" type="button">Clear</button>
+                <button id="math-insert-btn" class="btn-tool active" type="button">Insert math</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="katex-preview" class="katex-preview hidden">
+            <div class="katex-preview-label">Preview</div>
+            <div id="katex-preview-body"></div>
+          </div>
+
+          <textarea
+            id="composer-input"
+            class="composer-textarea"
+            rows="2"
+            placeholder="Write your working here... Use $...$ for math or click ∑ Math."
+          ></textarea>
+
+          <div class="composer-footer">
+            <div class="composer-tools">
+              <button id="math-toggle-btn" class="btn-tool" type="button">∑ Math</button>
+            </div>
+            <div class="composer-right">
+              <span id="char-count" class="char-count">0 / 1500</span>
+              <button id="send-btn" class="btn-send" type="submit" aria-label="Send working" title="Send (Enter)">
+                ↑
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+    </section>
+  </div>
+
+  <!-- Full-resolution question PNG lightbox -->
+  <div id="lightbox" class="lightbox hidden" role="dialog" aria-label="Question image zoom">
+    <img id="lightbox-img" alt="Zoomed past-paper question" />
+  </div>
+</body>
+</html>
