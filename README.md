@@ -1,0 +1,22 @@
+# MakingAstar — CAIE 9709 (P1 & P3) AI Tutor
+
+Static HTML/JS tutoring app backed by Supabase (Auth, Postgres + RLS, Deno Edge Functions) and DeepSeek (`deepseek-chat`).
+
+## Layout
+
+- `docs/` — Public static student frontend (GitHub Pages: Supabase Auth, KaTeX, MathLive).
+- `admin/` — Local-only teacher dashboard (never deployed to GitHub Pages).
+- `supabase/migrations/` — Postgres schema & strict RLS migrations (hosted on project `fozygymcsxrqtrudtgjw`).
+- `supabase/functions/` — Deno/TypeScript Edge Functions (state machine, grading, leak detection, cooldowns, budget cap).
+- `scripts/` — Teacher scripts (student account provisioning, exam-bank seeding).
+- `tests/` — Verification and red-team suites (`tests/redteam.json`).
+
+## Build Progress
+
+- [x] Step 1: `001_initial_schema.sql` applied and verified in Supabase (RLS, student JWT isolation, advisors).
+- [ ] Step 2: Student account-creation script + static chat UI.
+- [ ] Step 3: Edge Function turn loop with mock LLM + cooldown & strike decay enforcement.
+- [ ] Step 4: DeepSeek (`deepseek-chat`) grading with strict JSON/Zod validation + leak detection + 25 RMB cap.
+- [ ] Step 5: Hint ladder, partial branch, clarification verdict, and multi-part progression.
+- [ ] Step 6: Mastery & `learner_error_stats` updates + Session 1 self-rating + session summary.
+- [ ] Step 7: Seed import script (`exam-bank-pipeline` JSON + PNG URLs), `tests/redteam.json`, and local admin view.
