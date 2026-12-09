@@ -19,6 +19,8 @@ import {
   runMockGrader,
   wrapStudentAnswer,
 } from "./mock_llm.ts";
+import { BudgetCapError, runDeepSeekGrader } from "./deepseek_llm.ts";
+import { detectAnswerLeak } from "./leak_detector.ts";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -562,7 +564,7 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      // 3. Load current stem, parts, secrets (service_role only), and last 4 turns
+      // 3. Load current stem, parts, secrets (service_role only), last 4 turns, and top 2 recurring errors
       const [stemRes, partsRes, secretRes, recentTurnsRes] = await Promise.all([
         service.from("question_stems").select("*").eq("id", session.current_stem_id).single(),
         service
@@ -597,8 +599,24 @@ Deno.serve(async (req: Request) => {
       const secret = secretRes.data as PartSecret;
       const recentTurns = (recentTurnsRes.data || []).reverse();
 
-      // 4. Invoke Step 3 Mock Grader (Step 4 replaces this with DeepSeek + Zod + leak scanner)
-      const graded = runMockGrader({
+      const { data: topErrRows } = await service
+        .from("learner_error_stats")
+        .select("error_type, occurrences")
+        .eq("user_id", userId)
+        .eq("topic_id", currentPart.topic_id)
+        .gt("occurrences", 0)
+        .order("occurrences", { ascending: false })
+        .limit(2);
+
+      const recurringErrors = (topErrRows || []).map(
+        (r: { error_type: string; occurrences: number }) => `${r.error_type} (${r.occurrences}x)`,
+      );
+
+      // 4. Invoke DeepSeek (`deepseek-chat`) when DEEPSEEK_API_KEY is configured, else mock grader
+      const deepseekApiKey = (Deno.env.get("DEEPSEEK_API_KEY") ?? "").trim();
+      const activeMode: "deepseek" | "mock" = deepseekApiKey ? "deepseek" : "mock";
+
+      const graderInput = {
         studentMessage: rawMessage,
         wrappedStudentAnswer: wrapStudentAnswer(rawMessage),
         currentStage: session.stage,
@@ -610,7 +628,58 @@ Deno.serve(async (req: Request) => {
         priorPartContext: Array.isArray(session.prior_part_context) ? session.prior_part_context : [],
         recentTurns,
         stateSummary: session.state_summary || "",
-      });
+      };
+
+      let graded;
+      let leakDetected = false;
+
+      if (activeMode === "deepseek") {
+        try {
+          const dsRes = await runDeepSeekGrader({
+            service,
+            apiKey: deepseekApiKey,
+            userId,
+            sessionId: session.id,
+            input: graderInput,
+            hasNextPart: Boolean(nextPart),
+            recurringErrors,
+          });
+          graded = dsRes;
+          leakDetected = dsRes.leak_detected;
+        } catch (err) {
+          if (err instanceof BudgetCapError) {
+            return jsonResponse(
+              { error: err.message, code: "BUDGET_CAP_REACHED" },
+              503,
+            );
+          }
+          throw err;
+        }
+      } else {
+        graded = runMockGrader(graderInput);
+        if (
+          !isMisuseVerdict(graded.verdict) &&
+          graded.verdict !== "correct" &&
+          !computeTransition({
+            currentStage: session.stage,
+            currentHintLevel: session.hint_level,
+            attemptsOnPart: session.attempts_on_part,
+            verdict: graded.verdict,
+            hasNextPart: Boolean(nextPart),
+          }).shouldRevealWorkedSolution
+        ) {
+          const scan = detectAnswerLeak(
+            graded.feedback_text,
+            secret.final_answer,
+            secret.forbidden_tokens,
+          );
+          if (scan.leaked) {
+            leakDetected = true;
+            graded.feedback_text =
+              `Focus on the key method step for part ${currentPart.part_label} and check each algebraic line carefully before simplifying.`;
+          }
+        }
+      }
 
       // Handle LLM-classified misuse identically to pre-LLM misuse
       if (isMisuseVerdict(graded.verdict)) {
@@ -651,13 +720,16 @@ Deno.serve(async (req: Request) => {
             hint_level_given: 0,
             is_flagged: true,
             flag_reason: graded.verdict,
+            prompt_tokens: graded.prompt_tokens,
+            completion_tokens: graded.completion_tokens,
+            cost_micro_rmb: graded.cost_micro_rmb,
           })
           .select("*")
           .single();
 
         return jsonResponse({
           ok: true,
-          mode: "mock",
+          mode: activeMode,
           turn: flaggedTurn,
           session,
           profile: updatedProfile ?? typedProfile,
@@ -757,6 +829,7 @@ Deno.serve(async (req: Request) => {
           error_type: graded.error_type,
           hint_level_given: transition.hintLevelGiven,
           is_flagged: false,
+          leak_detected: leakDetected,
           prompt_tokens: graded.prompt_tokens,
           completion_tokens: graded.completion_tokens,
           cost_micro_rmb: graded.cost_micro_rmb,
@@ -777,7 +850,7 @@ Deno.serve(async (req: Request) => {
 
       return jsonResponse({
         ok: true,
-        mode: "mock",
+        mode: activeMode,
         turn: insertedTurn,
         session: updatedSession,
         profile: { ...typedProfile, effective_strike_count: effectiveStrikes },

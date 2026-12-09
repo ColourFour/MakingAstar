@@ -16,7 +16,7 @@ Static HTML/JS tutoring app backed by Supabase (Auth, Postgres + RLS, Deno Edge 
 - [x] Step 1: `001_initial_schema.sql` applied and verified in Supabase (RLS, student JWT isolation, advisors).
 - [x] Step 2: Student account-creation script (`scripts/create_accounts.py`) + 17 P1/P3 topics seeded + static dark chat UI (`docs/`).
 - [x] Step 3: Edge Function (`makingastar-turn`) deployed with mock LLM, deterministic state machine, misuse flags, and escalating cooldown + 1-strike/day decay enforcement.
-- [ ] Step 4: DeepSeek (`deepseek-chat`) grading with strict JSON/Zod validation + leak detection + 25 RMB cap.
+- [x] Step 4: DeepSeek (`deepseek-chat`) grading with static prefix-cached prompt, strict JSON/Zod validation, answer-leak detection + regeneration, and atomic 25 RMB cap (`makingastar-turn` v2; active as soon as `DEEPSEEK_API_KEY` secret is added).
 - [ ] Step 5: Hint ladder, partial branch, clarification verdict, and multi-part progression.
 - [ ] Step 6: Mastery & `learner_error_stats` updates + Session 1 self-rating + session summary.
 - [ ] Step 7: Seed import script (`exam-bank-pipeline` JSON + PNG URLs), `tests/redteam.json`, and local admin view.
