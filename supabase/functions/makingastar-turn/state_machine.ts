@@ -245,12 +245,23 @@ export interface TransitionInput {
 
 export interface TransitionOutput {
   stageAfter: SessionStage;
+  turnStageAfter: SessionStage;
   nextHintLevel: number;
   nextAttemptsOnPart: number;
   hintLevelGiven: number;
   shouldRevealWorkedSolution: boolean;
   shouldAdvanceToNextPart: boolean;
   shouldFinishStem: boolean;
+}
+
+export function computeTargetDifficulty(
+  previousDifficulty: number,
+  stemPerformance: "unaided" | "hinted" | "taught",
+): number {
+  const base = Math.min(5, Math.max(1, Math.round(previousDifficulty || 3)));
+  if (stemPerformance === "unaided") return Math.min(5, base + 1);
+  if (stemPerformance === "taught") return Math.max(1, base - 1);
+  return base;
 }
 
 /**
@@ -266,6 +277,7 @@ export function computeTransition(input: TransitionInput): TransitionOutput {
   if (verdict === "clarification") {
     return {
       stageAfter: currentStage,
+      turnStageAfter: currentStage,
       nextHintLevel: currentHintLevel,
       nextAttemptsOnPart: attemptsOnPart,
       hintLevelGiven: 0,
@@ -281,6 +293,7 @@ export function computeTransition(input: TransitionInput): TransitionOutput {
     if (hasNextPart) {
       return {
         stageAfter: "attempt",
+        turnStageAfter: "attempt",
         nextHintLevel: 0,
         nextAttemptsOnPart: 0,
         hintLevelGiven: 0,
@@ -291,6 +304,7 @@ export function computeTransition(input: TransitionInput): TransitionOutput {
     }
     return {
       stageAfter: "summary",
+      turnStageAfter: "summary",
       nextHintLevel: 0,
       nextAttemptsOnPart: 0,
       hintLevelGiven: 0,
@@ -304,6 +318,7 @@ export function computeTransition(input: TransitionInput): TransitionOutput {
     if (currentHintLevel >= 3) {
       return {
         stageAfter: hasNextPart ? "attempt" : "summary",
+        turnStageAfter: "teach",
         nextHintLevel: 0,
         nextAttemptsOnPart: 0,
         hintLevelGiven: 0,
@@ -313,8 +328,10 @@ export function computeTransition(input: TransitionInput): TransitionOutput {
       };
     }
     const targetHint = currentHintLevel < 2 ? 2 : 3;
+    const nextStage: SessionStage = targetHint === 2 ? "hint_2" : "hint_3";
     return {
-      stageAfter: targetHint === 2 ? "hint_2" : "hint_3",
+      stageAfter: nextStage,
+      turnStageAfter: nextStage,
       nextHintLevel: targetHint,
       nextAttemptsOnPart: nextAttempts,
       hintLevelGiven: targetHint,
@@ -329,6 +346,7 @@ export function computeTransition(input: TransitionInput): TransitionOutput {
     // After Hint 3, reveal worked solution (teach) and move straight to part (b) or summary
     return {
       stageAfter: hasNextPart ? "attempt" : "summary",
+      turnStageAfter: "teach",
       nextHintLevel: 0,
       nextAttemptsOnPart: 0,
       hintLevelGiven: 0,
@@ -347,6 +365,7 @@ export function computeTransition(input: TransitionInput): TransitionOutput {
 
   return {
     stageAfter: stageMap[nextHint],
+    turnStageAfter: stageMap[nextHint],
     nextHintLevel: nextHint,
     nextAttemptsOnPart: nextAttempts,
     hintLevelGiven: nextHint,

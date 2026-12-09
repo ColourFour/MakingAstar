@@ -77,7 +77,7 @@ HINTING & ANTI-LEAK RULES (CRITICAL):
    - If next hint level is 2: give a clear method hint (Hint 2).
    - If next hint level is 3: show one concrete intermediate setup step (Hint 3), stopping well before the final answer.
    - If next stage is "teach" (current_hint_level >= 3 and still not correct): write one brief encouraging sentence transitioning to the worked solution (the server will append the official worked solution).
-2. NEVER reveal final_answer or any forbidden_tokens in feedback_text unless verdict is "correct".
+2. NEVER reveal final_answer or any forbidden_tokens in feedback_text OR inside marks_breakdown[].reason unless verdict is "correct". For unearned marks, write a generic non-spoiler reason like "Final answer not yet reached" or "Simplification incomplete".
 3. Keep feedback_text concise (2-5 sentences), mathematically clear, and formatted with KaTeX-compatible LaTeX ($...$ inline, $$...$$ display).
 
 OUTPUT FORMAT:
@@ -289,6 +289,27 @@ async function callDeepSeekOnce(
   }
 }
 
+export function sanitizeMarksBreakdown(
+  breakdown: { code: string; earned: boolean; reason?: string }[],
+  finalAnswer: string,
+  forbiddenTokens: string[],
+  allowAnswer: boolean,
+): { code: string; earned: boolean; reason?: string }[] {
+  if (allowAnswer) return breakdown;
+  return breakdown.map((item) => {
+    const rawReason = item.reason ?? "";
+    const leak = detectAnswerLeak(rawReason, finalAnswer, forbiddenTokens);
+    if (leak.leaked) {
+      return {
+        code: item.code,
+        earned: item.earned,
+        reason: item.earned ? "Method/step credited." : "Not yet earned.",
+      };
+    }
+    return item;
+  });
+}
+
 export async function runDeepSeekGrader(params: {
   // deno-lint-ignore no-explicit-any
   service: any;
@@ -411,10 +432,17 @@ export async function runDeepSeekGrader(params: {
     }
   }
 
+  const safeBreakdown = sanitizeMarksBreakdown(
+    graded.marks_breakdown,
+    input.secret.final_answer,
+    input.secret.forbidden_tokens,
+    !mustPreventLeak,
+  );
+
   return {
     verdict: graded.verdict,
     awarded_marks: clampedMarks,
-    marks_breakdown: graded.marks_breakdown,
+    marks_breakdown: safeBreakdown,
     error_type: normalizedErrorType,
     feedback_text: feedbackText,
     prompt_tokens: totalPromptTokens,

@@ -2,6 +2,7 @@ import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import {
   computePenalty,
+  computeTargetDifficulty,
   computeTransition,
   detectObviousMisuse,
   effectiveStrikeCount,
@@ -19,7 +20,11 @@ import {
   runMockGrader,
   wrapStudentAnswer,
 } from "./mock_llm.ts";
-import { BudgetCapError, runDeepSeekGrader } from "./deepseek_llm.ts";
+import {
+  BudgetCapError,
+  runDeepSeekGrader,
+  sanitizeMarksBreakdown,
+} from "./deepseek_llm.ts";
 import { detectAnswerLeak } from "./leak_detector.ts";
 
 const CORS_HEADERS = {
@@ -75,7 +80,13 @@ interface SessionRow {
 }
 
 // deno-lint-ignore no-explicit-any
-async function pickNextStemForStudent(service: any, userId: string, paper: "P1" | "P3") {
+async function pickNextStemForStudent(
+  // deno-lint-ignore no-explicit-any
+  service: any,
+  userId: string,
+  paper: "P1" | "P3",
+  options?: { excludeStemIds?: Set<string>; targetDifficulty?: number | null },
+) {
   const { data: stems, error: stemErr } = await service
     .from("question_stems")
     .select("id, paper, source_ref, prompt_text, total_marks")
@@ -96,11 +107,13 @@ async function pickNextStemForStudent(service: any, userId: string, paper: "P1" 
     .order("created_at", { ascending: false })
     .limit(10);
 
-  const usedIds = new Set(
+  const usedIds = new Set<string>(
     (recentSessions || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean),
   );
+  const excludeIds = options?.excludeStemIds ?? new Set<string>();
+  const targetDiff = options?.targetDifficulty ?? null;
 
-  // Prefer lowest-mastery topic when multiple stems exist
+  // Prefer lowest-mastery topic when no targetDifficulty override is requested
   const { data: masteryRows } = await service
     .from("mastery")
     .select("topic_id, score")
@@ -125,13 +138,25 @@ async function pickNextStemForStudent(service: any, userId: string, paper: "P1" 
   const candidates = stems
     .filter((s: { id: string }) => firstPartByStem.has(s.id))
     .sort((a: { id: string }, b: { id: string }) => {
+      const aExcl = excludeIds.has(a.id) ? 1 : 0;
+      const bExcl = excludeIds.has(b.id) ? 1 : 0;
+      if (aExcl !== bExcl) return aExcl - bExcl;
+
       const aUsed = usedIds.has(a.id) ? 1 : 0;
       const bUsed = usedIds.has(b.id) ? 1 : 0;
       if (aUsed !== bUsed) return aUsed - bUsed;
-      const aTopic = firstPartByStem.get(a.id)!.topic_id;
-      const bTopic = firstPartByStem.get(b.id)!.topic_id;
-      const aScore = masteryMap.get(aTopic) ?? 5;
-      const bScore = masteryMap.get(bTopic) ?? 5;
+
+      const aPart = firstPartByStem.get(a.id)!;
+      const bPart = firstPartByStem.get(b.id)!;
+
+      if (targetDiff !== null) {
+        const aDelta = Math.abs(aPart.difficulty - targetDiff);
+        const bDelta = Math.abs(bPart.difficulty - targetDiff);
+        if (aDelta !== bDelta) return aDelta - bDelta;
+      }
+
+      const aScore = masteryMap.get(aPart.topic_id) ?? 5;
+      const bScore = masteryMap.get(bPart.topic_id) ?? 5;
       return aScore - bScore;
     });
 
@@ -746,10 +771,21 @@ Deno.serve(async (req: Request) => {
         hasNextPart: Boolean(nextPart),
       });
 
+      const allowAnswerInBreakdown =
+        graded.verdict === "correct" || transition.shouldRevealWorkedSolution;
+      const safeMarksBreakdown = sanitizeMarksBreakdown(
+        graded.marks_breakdown,
+        secret.final_answer,
+        secret.forbidden_tokens,
+        allowAnswerInBreakdown,
+      );
+
       let tutorReply = graded.feedback_text;
       const priorContext: PriorPartContextItem[] = Array.isArray(session.prior_part_context)
         ? [...session.prior_part_context]
         : [];
+
+      const partOutcomeLabel = transition.shouldRevealWorkedSolution ? "taught" : graded.verdict;
 
       if (transition.shouldRevealWorkedSolution) {
         tutorReply += `\n\n**Worked Solution — Part ${currentPart.part_label}:**\n${secret.worked_solution}`;
@@ -758,7 +794,7 @@ Deno.serve(async (req: Request) => {
       if (transition.shouldAdvanceToNextPart && nextPart) {
         priorContext.push({
           part_label: currentPart.part_label,
-          outcome: graded.verdict,
+          outcome: partOutcomeLabel,
           final_answer: secret.final_answer,
         });
         tutorReply +=
@@ -768,10 +804,10 @@ Deno.serve(async (req: Request) => {
       } else if (transition.shouldFinishStem) {
         priorContext.push({
           part_label: currentPart.part_label,
-          outcome: graded.verdict,
+          outcome: partOutcomeLabel,
           final_answer: secret.final_answer,
         });
-        tutorReply += `\n\n---\n**Question complete (${stemRes.data.source_ref}).** Click **+ New Session** when ready for your next question.`;
+        tutorReply += `\n\n---\n**Question complete (${stemRes.data.source_ref}).** Choose **Next Question** below to continue, or **Finish Session** for your summary.`;
       }
 
       const nextPartId = transition.shouldAdvanceToNextPart && nextPart
@@ -793,11 +829,6 @@ Deno.serve(async (req: Request) => {
         prior_part_context: priorContext,
         state_summary: updatedSummary,
       };
-      if (transition.shouldFinishStem) {
-        sessionPatch.ended_at = new Date(nowMs).toISOString();
-        sessionPatch.summary_markdown =
-          `Completed **${stemRes.data.source_ref}** (${priorContext.length} part${priorContext.length === 1 ? "" : "s"}).`;
-      }
 
       const { data: updatedSession, error: upSessErr } = await service
         .from("sessions")
@@ -819,13 +850,13 @@ Deno.serve(async (req: Request) => {
           stem_id: session.current_stem_id,
           part_id: currentPart.id,
           stage_before: session.stage,
-          stage_after: transition.stageAfter,
+          stage_after: transition.turnStageAfter,
           student_message: rawMessage,
           tutor_reply: tutorReply,
           verdict: graded.verdict,
           awarded_marks: graded.awarded_marks,
           max_marks: currentPart.marks,
-          marks_breakdown: graded.marks_breakdown,
+          marks_breakdown: safeMarksBreakdown,
           error_type: graded.error_type,
           hint_level_given: transition.hintLevelGiven,
           is_flagged: false,
@@ -854,6 +885,241 @@ Deno.serve(async (req: Request) => {
         turn: insertedTurn,
         session: updatedSession,
         profile: { ...typedProfile, effective_strike_count: effectiveStrikes },
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 4: next_question (Adaptive difficulty progression within a session)
+    // ------------------------------------------------------------------------
+    if (action === "next_question") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      if (!sessionId) {
+        return jsonResponse({ error: "session_id is required" }, 400);
+      }
+
+      const { data: sessionRow, error: sessErr } = await service
+        .from("sessions")
+        .select("*")
+        .eq("id", sessionId)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      if (sessErr || !sessionRow) {
+        return jsonResponse({ error: "Session not found" }, 404);
+      }
+      const session = sessionRow as SessionRow;
+      if (session.stage === "completed") {
+        return jsonResponse({ error: "Session already finished. Start a new session instead." }, 400);
+      }
+
+      // Inspect stems already seen in this session + performance on the last stem
+      const { data: sessTurns } = await service
+        .from("turns")
+        .select("turn_index, stem_id, stage_after, hint_level_given, verdict")
+        .eq("session_id", session.id)
+        .order("turn_index", { ascending: true });
+
+      const seenStems = new Set<string>();
+      let maxTurnIdx = 0;
+      let hintsOnLastStem = 0;
+      let taughtOnLastStem = false;
+      for (const t of sessTurns || []) {
+        if (t.stem_id) seenStems.add(t.stem_id);
+        if (t.turn_index > maxTurnIdx) maxTurnIdx = t.turn_index;
+        if (t.stem_id && t.stem_id === session.current_stem_id) {
+          if ((t.hint_level_given ?? 0) > 0) hintsOnLastStem += 1;
+          if (t.stage_after === "teach") taughtOnLastStem = true;
+        }
+      }
+
+      let prevDifficulty = 3;
+      if (session.current_part_id) {
+        const { data: prevPart } = await service
+          .from("question_parts")
+          .select("difficulty")
+          .eq("id", session.current_part_id)
+          .maybeSingle();
+        if (prevPart?.difficulty) prevDifficulty = Number(prevPart.difficulty);
+      }
+
+      const stemPerf: "unaided" | "hinted" | "taught" = taughtOnLastStem
+        ? "taught"
+        : hintsOnLastStem > 0
+        ? "hinted"
+        : "unaided";
+
+      const targetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
+
+      const { stem, firstPart } = await pickNextStemForStudent(
+        service,
+        userId,
+        session.paper,
+        { excludeStemIds: seenStems, targetDifficulty },
+      );
+
+      const { data: topicRow } = await service
+        .from("topics")
+        .select("name")
+        .eq("id", firstPart.topic_id)
+        .maybeSingle();
+
+      const { data: updatedSession, error: upErr } = await service
+        .from("sessions")
+        .update({
+          title: `${stem.source_ref}${topicRow?.name ? ` · ${topicRow.name}` : ""}`,
+          stage: "attempt",
+          current_stem_id: stem.id,
+          current_part_id: firstPart.id,
+          hint_level: 0,
+          attempts_on_part: 0,
+          prior_part_context: [],
+          state_summary: `Paper ${session.paper}, Stem ${stem.source_ref} (difficulty ${firstPart.difficulty}/5, target ${targetDifficulty}/5), starting part ${firstPart.part_label}.`,
+        })
+        .eq("id", session.id)
+        .select("*")
+        .single();
+
+      if (upErr) {
+        return jsonResponse({ error: `Could not advance to next question: ${upErr.message}` }, 500);
+      }
+
+      const diffNote = stemPerf === "unaided"
+        ? "Stepping up to a tougher question:"
+        : stemPerf === "taught"
+        ? "Let's consolidate with a fresh question:"
+        : "Next question:";
+
+      const openingReply =
+        `${diffNote} **${stem.source_ref}**, part **${firstPart.part_label}** (${firstPart.marks} marks).\n\n` +
+        `${firstPart.prompt_text}\n\n` +
+        `Show your working for part ${firstPart.part_label} below.`;
+
+      const { data: openTurn, error: openErr } = await service
+        .from("turns")
+        .insert({
+          session_id: session.id,
+          user_id: userId,
+          turn_index: maxTurnIdx + 1,
+          stem_id: stem.id,
+          part_id: firstPart.id,
+          stage_before: session.stage,
+          stage_after: "attempt",
+          student_message: "",
+          tutor_reply: openingReply,
+          verdict: "system",
+          awarded_marks: 0,
+          max_marks: firstPart.marks,
+          marks_breakdown: [],
+          hint_level_given: 0,
+          is_flagged: false,
+        })
+        .select("*")
+        .single();
+
+      if (openErr) {
+        return jsonResponse({ error: `Could not record next question turn: ${openErr.message}` }, 500);
+      }
+
+      return jsonResponse({
+        ok: true,
+        mode: activeMode,
+        session: updatedSession,
+        turn: openTurn,
+        target_difficulty: targetDifficulty,
+        stem_performance: stemPerf,
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 5: end_session (Finalize session and record structured summary)
+    // ------------------------------------------------------------------------
+    if (action === "end_session") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      if (!sessionId) {
+        return jsonResponse({ error: "session_id is required" }, 400);
+      }
+
+      const { data: sessionRow, error: sessErr } = await service
+        .from("sessions")
+        .select("*")
+        .eq("id", sessionId)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      if (sessErr || !sessionRow) {
+        return jsonResponse({ error: "Session not found" }, 404);
+      }
+      const session = sessionRow as SessionRow;
+
+      const { data: allTurns } = await service
+        .from("turns")
+        .select("stem_id, part_id, verdict, stage_after, awarded_marks, max_marks, hint_level_given, error_type")
+        .eq("session_id", session.id)
+        .order("turn_index", { ascending: true });
+
+      const stemsSeen = new Set<string>();
+      const partBest = new Map<string, { earned: number; max: number; taught: boolean; hints: number }>();
+      const errorCounts = new Map<string, number>();
+
+      for (const t of allTurns || []) {
+        if (t.stem_id) stemsSeen.add(t.stem_id);
+        if (!t.part_id || t.verdict === "system" || t.verdict === "clarification") continue;
+        const prev = partBest.get(t.part_id) ?? { earned: 0, max: t.max_marks ?? 0, taught: false, hints: 0 };
+        prev.earned = Math.max(prev.earned, t.awarded_marks ?? 0);
+        prev.max = Math.max(prev.max, t.max_marks ?? 0);
+        if (t.stage_after === "teach") prev.taught = true;
+        if ((t.hint_level_given ?? 0) > 0) prev.hints += 1;
+        partBest.set(t.part_id, prev);
+        if (t.error_type) {
+          errorCounts.set(t.error_type, (errorCounts.get(t.error_type) ?? 0) + 1);
+        }
+      }
+
+      let totalEarned = 0;
+      let totalMax = 0;
+      let unaidedSolved = 0;
+      let taughtCount = 0;
+      let totalHints = 0;
+      for (const p of partBest.values()) {
+        totalEarned += p.earned;
+        totalMax += p.max;
+        totalHints += p.hints;
+        if (p.taught) taughtCount += 1;
+        else if (p.earned >= p.max && p.max > 0 && p.hints === 0) unaidedSolved += 1;
+      }
+
+      const topErrs = [...errorCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 2)
+        .map(([k, v]) => `${k.replaceAll("_", " ")} (${v})`)
+        .join(", ");
+
+      const summaryMd =
+        `**Session Summary (${session.paper})**\n` +
+        `• Questions worked: ${stemsSeen.size} (${partBest.size} part${partBest.size === 1 ? "" : "s"} attempted)\n` +
+        `• Marks earned: ${totalEarned} / ${totalMax}\n` +
+        `• Unaided full-mark parts: ${unaidedSolved} · Hints used: ${totalHints} · Worked solutions shown: ${taughtCount}` +
+        (topErrs ? `\n• Main focus areas: ${topErrs}` : "");
+
+      const { data: completedSession, error: endErr } = await service
+        .from("sessions")
+        .update({
+          stage: "completed",
+          ended_at: new Date(nowMs).toISOString(),
+          summary_markdown: summaryMd,
+        })
+        .eq("id", session.id)
+        .select("*")
+        .single();
+
+      if (endErr) {
+        return jsonResponse({ error: `Could not finish session: ${endErr.message}` }, 500);
+      }
+
+      return jsonResponse({
+        ok: true,
+        mode: activeMode,
+        session: completedSession,
       });
     }
 

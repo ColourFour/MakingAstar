@@ -54,6 +54,7 @@
     topbarTitle: document.getElementById("topbar-title"),
     paperSelect: document.getElementById("paper-select"),
     stagePill: document.getElementById("stage-pill"),
+    endSessionBtn: document.getElementById("end-session-btn"),
     statusBanner: document.getElementById("status-banner"),
     threadScroll: document.getElementById("thread-scroll"),
     threadInner: document.getElementById("thread-inner"),
@@ -138,11 +139,11 @@
     const labels = {
       diagnose: "Self-Check",
       attempt: "Attempt",
-      hint_1: "Hint 1",
-      hint_2: "Hint 2",
-      hint_3: "Hint 3",
+      hint_1: "Hint 1 / 3",
+      hint_2: "Hint 2 / 3",
+      hint_3: "Hint 3 / 3",
       teach: "Worked Solution",
-      summary: "Summary",
+      summary: "Question Complete",
       completed: "Completed",
     };
     return labels[stage] || stage || "";
@@ -178,12 +179,18 @@
       }
     }
 
+    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId);
+    const sessionClosed =
+      !activeSession ||
+      activeSession.stage === "summary" ||
+      activeSession.stage === "completed";
+
     const disableInput =
       state.sending ||
       locked ||
       remainingSec > 0 ||
       needsOnboarding ||
-      !state.activeSessionId;
+      sessionClosed;
 
     els.composerInput.disabled = disableInput;
     els.mathToggleBtn.disabled = disableInput;
@@ -192,6 +199,11 @@
       els.composerInput.value.trim().length === 0 ||
       els.composerInput.value.length > CFG.MAX_MESSAGE_LENGTH;
     els.newSessionBtn.disabled = state.sending || locked || needsOnboarding;
+    if (els.endSessionBtn) {
+      const showFinish = Boolean(activeSession && activeSession.stage !== "completed" && !needsOnboarding);
+      els.endSessionBtn.classList.toggle("hidden", !showFinish);
+      els.endSessionBtn.disabled = state.sending || locked;
+    }
   }
 
   function startCooldownTicker() {
@@ -433,9 +445,23 @@
   function renderQuestionCard(session) {
     if (!state.activeStem) return "";
 
+    const priorByLabel = new Map();
+    if (Array.isArray(session.prior_part_context)) {
+      for (const item of session.prior_part_context) {
+        if (item?.part_label) priorByLabel.set(item.part_label, item.outcome);
+      }
+    }
+
     const partsHtml = state.activeParts
       .map((p) => {
-        const isCurrent = p.id === session.current_part_id;
+        const outcome = priorByLabel.get(p.part_label);
+        if (outcome === "correct") {
+          return `<span class="pill good">${escapeHtml(p.part_label)} ✓ ${p.marks}m</span>`;
+        }
+        if (outcome === "taught") {
+          return `<span class="pill warn">${escapeHtml(p.part_label)} Solution</span>`;
+        }
+        const isCurrent = p.id === session.current_part_id && session.stage !== "summary" && session.stage !== "completed";
         return `<span class="pill ${isCurrent ? "accent" : ""}">${escapeHtml(p.part_label)} · ${p.marks}m</span>`;
       })
       .join("");
@@ -529,7 +555,8 @@
         ? turn.marks_breakdown
             .map((m) => {
               const cls = m.earned ? "good" : "warn";
-              return `<span class="pill ${cls}">${escapeHtml(m.code || m.mark || "M")}</span>`;
+              const titleAttr = m.reason ? ` title="${escapeHtml(m.reason)}"` : "";
+              return `<span class="pill ${cls}"${titleAttr}>${escapeHtml(m.code || m.mark || "M")} ${m.earned ? "✓" : "·"}</span>`;
             })
             .join("")
         : "";
@@ -540,6 +567,18 @@
           <div class="msg-meta">
             <span>${escapeHtml(stageLabel(turn.stage_after))}</span>
             ${markPills}
+          </div>
+        </div>
+      `);
+    }
+
+    if (session.stage === "summary") {
+      blocks.push(`
+        <div class="next-step-bar">
+          <span class="next-step-bar-text">Ready for your next ${escapeHtml(session.paper)} question?</span>
+          <div class="next-step-actions">
+            <button id="finish-session-inline-btn" class="btn-ghost" type="button">Finish Session</button>
+            <button id="next-question-btn" class="btn-inline-primary" type="button">Next Question →</button>
           </div>
         </div>
       `);
@@ -556,6 +595,11 @@
 
     els.threadInner.innerHTML = blocks.join("");
     renderMath(els.threadInner);
+
+    const nextQBtn = document.getElementById("next-question-btn");
+    if (nextQBtn) nextQBtn.addEventListener("click", handleNextQuestion);
+    const finInlineBtn = document.getElementById("finish-session-inline-btn");
+    if (finInlineBtn) finInlineBtn.addEventListener("click", handleEndSession);
 
     els.threadInner.querySelectorAll(".zoomable-img").forEach((img) => {
       img.addEventListener("click", () => {
@@ -642,6 +686,48 @@
       if (res?.session_id) {
         await selectSession(res.session_id);
       }
+    } catch (err) {
+      showBanner("info", err.message);
+    } finally {
+      state.sending = false;
+      syncComposerLockState();
+    }
+  }
+
+  async function handleNextQuestion() {
+    if (state.sending || !state.activeSessionId || isCooldownActive()) return;
+    state.sending = true;
+    syncComposerLockState();
+    showBanner("info", "Selecting your next question...");
+    try {
+      await invokeTutorFunction({
+        action: "next_question",
+        session_id: state.activeSessionId,
+      });
+      showBanner(null, "");
+      await loadSessions();
+      await selectSession(state.activeSessionId);
+    } catch (err) {
+      showBanner("info", err.message);
+    } finally {
+      state.sending = false;
+      syncComposerLockState();
+    }
+  }
+
+  async function handleEndSession() {
+    if (state.sending || !state.activeSessionId) return;
+    state.sending = true;
+    syncComposerLockState();
+    showBanner("info", "Building session summary...");
+    try {
+      await invokeTutorFunction({
+        action: "end_session",
+        session_id: state.activeSessionId,
+      });
+      showBanner(null, "");
+      await loadSessions();
+      await selectSession(state.activeSessionId);
     } catch (err) {
       showBanner("info", err.message);
     } finally {
@@ -777,6 +863,7 @@
   els.loginForm.addEventListener("submit", handleLogin);
   els.signoutBtn.addEventListener("click", handleSignOut);
   els.newSessionBtn.addEventListener("click", handleNewSession);
+  els.endSessionBtn.addEventListener("click", handleEndSession);
   els.composerForm.addEventListener("submit", handleSendTurn);
 
   els.toggleSidebarBtn.addEventListener("click", () => {

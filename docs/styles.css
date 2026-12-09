@@ -708,6 +708,49 @@ select {
   color: var(--text-faint);
 }
 
+.next-step-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  background: var(--sidebar);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.next-step-bar-text {
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+
+.next-step-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn-inline-primary {
+  border: none;
+  border-radius: var(--radius-sm);
+  padding: 7px 14px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.btn-inline-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.btn-inline-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 /* ---------- Composer ---------- */
 
 .composer-wrap {
