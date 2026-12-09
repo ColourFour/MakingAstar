@@ -22,10 +22,13 @@ import {
 } from "./mock_llm.ts";
 import {
   BudgetCapError,
+  type CandidateStemSummary,
+  chooseNextQuestionWithDeepSeek,
   runDeepSeekGrader,
   sanitizeMarksBreakdown,
 } from "./deepseek_llm.ts";
 import { detectAnswerLeak } from "./leak_detector.ts";
+import { updateMasteryAndErrors } from "./mastery.ts";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -69,6 +72,8 @@ interface SessionRow {
   paper: "P1" | "P3";
   session_number: number;
   is_diagnostic: boolean;
+  is_transfer: boolean;
+  selection_strategy: string | null;
   stage: SessionStage;
   current_stem_id: string | null;
   current_part_id: string | null;
@@ -302,6 +307,8 @@ Deno.serve(async (req: Request) => {
 
     const action = String(body.action ?? "");
     const nowMs = Date.now();
+    const deepseekApiKey = (Deno.env.get("DEEPSEEK_API_KEY") ?? "").trim();
+    const activeMode: "deepseek" | "mock" = deepseekApiKey ? "deepseek" : "mock";
 
     // Global lock check across all actions
     if (typedProfile.is_locked) {
@@ -356,15 +363,35 @@ Deno.serve(async (req: Request) => {
       }
 
       const validTopicIds = new Set((activeTopics || []).map((t: { id: string }) => t.id));
+
+      // Preserve any historical Drive score-report priors already seeded in mastery
+      const { data: existingMastery } = await service
+        .from("mastery")
+        .select("topic_id, score, total_attempts")
+        .eq("user_id", userId);
+
+      const priorByTopic = new Map<string, { score: number; total_attempts: number }>();
+      for (const row of existingMastery || []) {
+        priorByTopic.set(row.topic_id, {
+          score: Number(row.score),
+          total_attempts: Number(row.total_attempts ?? 0),
+        });
+      }
+
       const masteryUpserts = [];
       for (const topicId of validTopicIds) {
         const rawVal = Number(ratingsObj[topicId]);
         const clamped = Number.isFinite(rawVal) ? Math.min(10, Math.max(0, Math.round(rawVal))) : 5;
+        const existing = priorByTopic.get(topicId);
+        // If historical score-report prior exists, blend 70% historical evidence + 30% self-rating
+        const blendedScore = existing
+          ? Math.round((existing.score * 0.7 + clamped * 0.3) * 100) / 100
+          : clamped;
         masteryUpserts.push({
           user_id: userId,
           topic_id: topicId,
           self_rating: clamped,
-          score: clamped,
+          score: blendedScore,
         });
       }
 
@@ -397,7 +424,7 @@ Deno.serve(async (req: Request) => {
 
       return jsonResponse({
         ok: true,
-        mode: "mock",
+        mode: activeMode,
         session_id: session.id,
         session,
         profile: updatedProfile,
@@ -420,7 +447,7 @@ Deno.serve(async (req: Request) => {
       const session = await createNewSessionWithOpeningTurn(service, typedProfile, paper, false);
       return jsonResponse({
         ok: true,
-        mode: "mock",
+        mode: activeMode,
         session_id: session.id,
         session,
         profile: typedProfile,
@@ -546,7 +573,7 @@ Deno.serve(async (req: Request) => {
 
         return jsonResponse({
           ok: true,
-          mode: "mock",
+          mode: activeMode,
           turn: flaggedTurn,
           session,
           profile: updatedProfile ?? typedProfile,
@@ -582,14 +609,14 @@ Deno.serve(async (req: Request) => {
 
         return jsonResponse({
           ok: true,
-          mode: "mock",
+          mode: activeMode,
           turn: nudgeTurn,
           session,
           profile: typedProfile,
         });
       }
 
-      // 3. Load current stem, parts, secrets (service_role only), last 4 turns, and top 2 recurring errors
+      // 3. Load current stem, parts, secrets (service_role only), last 4 turns on THIS part (for prefix caching), and top 2 recurring errors
       const [stemRes, partsRes, secretRes, recentTurnsRes] = await Promise.all([
         service.from("question_stems").select("*").eq("id", session.current_stem_id).single(),
         service
@@ -606,6 +633,8 @@ Deno.serve(async (req: Request) => {
           .from("turns")
           .select("student_message, tutor_reply, verdict")
           .eq("session_id", session.id)
+          .eq("part_id", session.current_part_id)
+          .neq("verdict", "system")
           .order("turn_index", { ascending: false })
           .limit(4),
       ]);
@@ -638,9 +667,6 @@ Deno.serve(async (req: Request) => {
       );
 
       // 4. Invoke DeepSeek (`deepseek-chat`) when DEEPSEEK_API_KEY is configured, else mock grader
-      const deepseekApiKey = (Deno.env.get("DEEPSEEK_API_KEY") ?? "").trim();
-      const activeMode: "deepseek" | "mock" = deepseekApiKey ? "deepseek" : "mock";
-
       const graderInput = {
         studentMessage: rawMessage,
         wrappedStudentAnswer: wrapStudentAnswer(rawMessage),
@@ -657,6 +683,7 @@ Deno.serve(async (req: Request) => {
 
       let graded;
       let leakDetected = false;
+      let cacheHitTokens = 0;
 
       if (activeMode === "deepseek") {
         try {
@@ -671,6 +698,7 @@ Deno.serve(async (req: Request) => {
           });
           graded = dsRes;
           leakDetected = dsRes.leak_detected;
+          cacheHitTokens = dsRes.cache_hit_tokens;
         } catch (err) {
           if (err instanceof BudgetCapError) {
             return jsonResponse(
@@ -810,16 +838,37 @@ Deno.serve(async (req: Request) => {
         tutorReply += `\n\n---\n**Question complete (${stemRes.data.source_ref}).** Choose **Next Question** below to continue, or **Finish Session** for your summary.`;
       }
 
+      // 6. Update diagnostic learner profile (mastery & learner_error_stats)
+      const masteryUpdate = await updateMasteryAndErrors(service, {
+        userId,
+        topicId: currentPart.topic_id,
+        difficulty: currentPart.difficulty,
+        verdict: graded.verdict,
+        attemptsBeforeTurn: session.attempts_on_part,
+        hintLevelBeforeTurn: session.hint_level,
+        hintLevelGiven: transition.hintLevelGiven,
+        revealedWorkedSolution: transition.shouldRevealWorkedSolution,
+        isTransferStem: Boolean(session.is_transfer),
+        errorType: graded.error_type,
+      });
+
       const nextPartId = transition.shouldAdvanceToNextPart && nextPart
         ? nextPart.id
         : session.current_part_id;
+
+      const masteryNote = masteryUpdate
+        ? ` Topic mastery ${masteryUpdate.previousScore.toFixed(1)}->${masteryUpdate.newScore.toFixed(1)}.`
+        : "";
+      const errNote = recurringErrors.length
+        ? ` Top recurring errors: ${recurringErrors.join(", ")}.`
+        : "";
 
       const updatedSummary =
         `Paper ${session.paper}, Stem ${stemRes.data.source_ref}, Part ${
           nextPart && transition.shouldAdvanceToNextPart ? nextPart.part_label : currentPart.part_label
         }, Stage ${transition.stageAfter}. Prior parts: ${
           priorContext.map((p) => `${p.part_label}=${p.final_answer} (${p.outcome})`).join("; ") || "none"
-        }.`;
+        }.${masteryNote}${errNote}`;
 
       const sessionPatch: Record<string, unknown> = {
         stage: transition.stageAfter,
@@ -884,12 +933,14 @@ Deno.serve(async (req: Request) => {
         mode: activeMode,
         turn: insertedTurn,
         session: updatedSession,
+        mastery_update: masteryUpdate,
+        cache_hit_tokens: cacheHitTokens,
         profile: { ...typedProfile, effective_strike_count: effectiveStrikes },
       });
     }
 
     // ------------------------------------------------------------------------
-    // Action 4: next_question (Adaptive difficulty progression within a session)
+    // Action 4: next_question (Intelligent mastery/error-driven question routing)
     // ------------------------------------------------------------------------
     if (action === "next_question") {
       const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
@@ -912,10 +963,10 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "Session already finished. Start a new session instead." }, 400);
       }
 
-      // Inspect stems already seen in this session + performance on the last stem
+      // Inspect stems already seen in this session + detailed performance on the last stem
       const { data: sessTurns } = await service
         .from("turns")
-        .select("turn_index, stem_id, stage_after, hint_level_given, verdict")
+        .select("turn_index, stem_id, part_id, stage_after, hint_level_given, verdict, awarded_marks, max_marks, error_type")
         .eq("session_id", session.id)
         .order("turn_index", { ascending: true });
 
@@ -923,23 +974,51 @@ Deno.serve(async (req: Request) => {
       let maxTurnIdx = 0;
       let hintsOnLastStem = 0;
       let taughtOnLastStem = false;
+      const lastStemPartMarks = new Map<string, { earned: number; max: number }>();
+      const lastStemErrors = new Set<string>();
+
       for (const t of sessTurns || []) {
         if (t.stem_id) seenStems.add(t.stem_id);
         if (t.turn_index > maxTurnIdx) maxTurnIdx = t.turn_index;
         if (t.stem_id && t.stem_id === session.current_stem_id) {
           if ((t.hint_level_given ?? 0) > 0) hintsOnLastStem += 1;
           if (t.stage_after === "teach") taughtOnLastStem = true;
+          if (t.error_type) lastStemErrors.add(t.error_type);
+          if (t.part_id && t.verdict !== "system" && t.verdict !== "clarification") {
+            const prev = lastStemPartMarks.get(t.part_id) ?? { earned: 0, max: t.max_marks ?? 0 };
+            prev.earned = Math.max(prev.earned, t.awarded_marks ?? 0);
+            prev.max = Math.max(prev.max, t.max_marks ?? 0);
+            lastStemPartMarks.set(t.part_id, prev);
+          }
         }
       }
 
+      let lastStemMarksEarned = 0;
+      let lastStemMarksMax = 0;
+      for (const m of lastStemPartMarks.values()) {
+        lastStemMarksEarned += m.earned;
+        lastStemMarksMax += m.max;
+      }
+
       let prevDifficulty = 3;
+      let prevTopicId = "";
+      let prevSourceRef = session.current_stem_id ?? "";
       if (session.current_part_id) {
         const { data: prevPart } = await service
           .from("question_parts")
-          .select("difficulty")
+          .select("difficulty, topic_id")
           .eq("id", session.current_part_id)
           .maybeSingle();
         if (prevPart?.difficulty) prevDifficulty = Number(prevPart.difficulty);
+        if (prevPart?.topic_id) prevTopicId = prevPart.topic_id;
+      }
+      if (session.current_stem_id) {
+        const { data: prevStemRow } = await service
+          .from("question_stems")
+          .select("source_ref")
+          .eq("id", session.current_stem_id)
+          .maybeSingle();
+        if (prevStemRow?.source_ref) prevSourceRef = prevStemRow.source_ref;
       }
 
       const stemPerf: "unaided" | "hinted" | "taught" = taughtOnLastStem
@@ -950,30 +1029,219 @@ Deno.serve(async (req: Request) => {
 
       const targetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
 
-      const { stem, firstPart } = await pickNextStemForStudent(
-        service,
-        userId,
-        session.paper,
-        { excludeStemIds: seenStems, targetDifficulty },
+      // Load full mastery profile, error stats, topics, and candidate stems for intelligent routing
+      const [topicsRes, masteryRes, errStatsRes, allStemsRes, recentSessRes] = await Promise.all([
+        service
+          .from("topics")
+          .select("id, name, sort_order")
+          .eq("paper", session.paper)
+          .eq("active", true)
+          .order("sort_order", { ascending: true }),
+        service
+          .from("mastery")
+          .select("topic_id, score, self_rating, unaided_correct, total_attempts, total_hints, transfer_success, transfer_attempts")
+          .eq("user_id", userId),
+        service
+          .from("learner_error_stats")
+          .select("topic_id, error_type, occurrences")
+          .eq("user_id", userId)
+          .gt("occurrences", 0)
+          .order("occurrences", { ascending: false }),
+        service
+          .from("question_stems")
+          .select("id, paper, source_ref, prompt_text, total_marks")
+          .eq("paper", session.paper)
+          .eq("active", true),
+        service
+          .from("sessions")
+          .select("current_stem_id")
+          .eq("user_id", userId)
+          .eq("paper", session.paper)
+          .order("created_at", { ascending: false })
+          .limit(12),
+      ]);
+
+      const topicsList = topicsRes.data || [];
+      const topicNameById = new Map<string, string>();
+      for (const t of topicsList) topicNameById.set(t.id, t.name);
+
+      const masteryByTopic = new Map<string, Record<string, unknown>>();
+      for (const m of masteryRes.data || []) masteryByTopic.set(m.topic_id, m);
+
+      const masteryProfile = topicsList.map((t: { id: string; name: string }) => {
+        const m = masteryByTopic.get(t.id);
+        return {
+          topic_id: t.id,
+          topic_name: t.name,
+          score: m ? Number(m.score) : 5.0,
+          self_rating: m?.self_rating != null ? Number(m.self_rating) : null,
+          unaided_correct: Number(m?.unaided_correct ?? 0),
+          total_attempts: Number(m?.total_attempts ?? 0),
+          total_hints: Number(m?.total_hints ?? 0),
+          transfer_success: Number(m?.transfer_success ?? 0),
+          transfer_attempts: Number(m?.transfer_attempts ?? 0),
+        };
+      });
+
+      const topErrorsByTopic: Record<string, string[]> = {};
+      for (const e of errStatsRes.data || []) {
+        if (!topicNameById.has(e.topic_id)) continue;
+        const arr = topErrorsByTopic[e.topic_id] ?? [];
+        if (arr.length < 2) {
+          arr.push(`${e.error_type} (${e.occurrences}x)`);
+          topErrorsByTopic[e.topic_id] = arr;
+        }
+      }
+
+      const allStems = allStemsRes.data || [];
+      const recentUsedStems = new Set<string>(
+        (recentSessRes.data || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean),
       );
 
-      const { data: topicRow } = await service
-        .from("topics")
-        .select("name")
-        .eq("id", firstPart.topic_id)
-        .maybeSingle();
+      const { data: allFirstParts } = await service
+        .from("question_parts")
+        .select("id, stem_id, part_label, part_order, topic_id, prompt_text, difficulty, marks")
+        .in("stem_id", allStems.map((s: { id: string }) => s.id))
+        .eq("part_order", 1);
+
+      const firstPartByStem = new Map<string, PartInfo>();
+      for (const p of allFirstParts || []) firstPartByStem.set(p.stem_id, p);
+
+      // Build a diverse shortlist of up to 8 real DB candidates:
+      // up to 3 from the same topic (retry_similar / transfer_harder) + up to 5 from weakest other topics (switch_weak_topic)
+      const allCandidates: CandidateStemSummary[] = allStems
+        .filter((s: { id: string }) => firstPartByStem.has(s.id) && s.id !== session.current_stem_id)
+        .map((s: { id: string; source_ref: string; total_marks: number }) => {
+          const fp = firstPartByStem.get(s.id)!;
+          return {
+            stem_id: s.id,
+            source_ref: s.source_ref,
+            topic_id: fp.topic_id,
+            topic_name: topicNameById.get(fp.topic_id) ?? fp.topic_id,
+            difficulty: fp.difficulty,
+            total_marks: s.total_marks,
+            seen_recently: seenStems.has(s.id) || recentUsedStems.has(s.id),
+          };
+        });
+
+      const sameTopicPool = allCandidates
+        .filter((c) => c.topic_id === prevTopicId)
+        .sort((a, b) => {
+          if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
+          return Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty);
+        });
+
+      const otherTopicPool = allCandidates
+        .filter((c) => c.topic_id !== prevTopicId)
+        .sort((a, b) => {
+          if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
+          const aM = Number(masteryByTopic.get(a.topic_id)?.score ?? 5);
+          const bM = Number(masteryByTopic.get(b.topic_id)?.score ?? 5);
+          return aM - bM;
+        });
+
+      const shortlist: CandidateStemSummary[] = [];
+      const pickedIds = new Set<string>();
+      for (const c of sameTopicPool.slice(0, 3)) {
+        shortlist.push(c);
+        pickedIds.add(c.stem_id);
+      }
+      const otherTopicCounts = new Map<string, number>();
+      for (const c of otherTopicPool) {
+        if (shortlist.length >= 8) break;
+        const cnt = otherTopicCounts.get(c.topic_id) ?? 0;
+        if (cnt >= 2) continue;
+        shortlist.push(c);
+        pickedIds.add(c.stem_id);
+        otherTopicCounts.set(c.topic_id, cnt + 1);
+      }
+      // Top up if fewer than 8 candidates
+      for (const c of allCandidates) {
+        if (shortlist.length >= 8) break;
+        if (!pickedIds.has(c.stem_id)) {
+          shortlist.push(c);
+          pickedIds.add(c.stem_id);
+        }
+      }
+
+      let chosenStem: { id: string; source_ref: string; prompt_text: string; total_marks: number } | null = null;
+      let chosenPart: PartInfo | null = null;
+      let chosenStrategy: "retry_similar" | "transfer_harder" | "switch_weak_topic" =
+        stemPerf === "unaided" ? "transfer_harder" : stemPerf === "taught" ? "retry_similar" : "switch_weak_topic";
+      let reasonForStudent = "";
+
+      if (activeMode === "deepseek" && shortlist.length > 0) {
+        try {
+          const llmChoice = await chooseNextQuestionWithDeepSeek({
+            service,
+            apiKey: deepseekApiKey,
+            userId,
+            sessionId: session.id,
+            paper: session.paper,
+            lastStemSummary: {
+              source_ref: prevSourceRef,
+              topic_id: prevTopicId,
+              difficulty: prevDifficulty,
+              performance: stemPerf,
+              marks_earned: lastStemMarksEarned,
+              marks_max: lastStemMarksMax,
+              errors_seen: [...lastStemErrors],
+            },
+            masteryProfile,
+            topErrorsByTopic,
+            candidates: shortlist,
+          });
+
+          if (llmChoice) {
+            const matched = allStems.find((s: { id: string }) => s.id === llmChoice.chosen_stem_id);
+            const matchedPart = firstPartByStem.get(llmChoice.chosen_stem_id);
+            if (matched && matchedPart) {
+              chosenStem = matched;
+              chosenPart = matchedPart;
+              chosenStrategy = llmChoice.strategy;
+              reasonForStudent = llmChoice.reason_for_student;
+            }
+          }
+        } catch (err) {
+          if (err instanceof BudgetCapError) {
+            return jsonResponse({ error: err.message, code: "BUDGET_CAP_REACHED" }, 503);
+          }
+          // Fall back gracefully to deterministic selection if router call errors
+        }
+      }
+
+      if (!chosenStem || !chosenPart) {
+        const fallback = await pickNextStemForStudent(
+          service,
+          userId,
+          session.paper,
+          { excludeStemIds: seenStems, targetDifficulty },
+        );
+        chosenStem = fallback.stem;
+        chosenPart = fallback.firstPart;
+        reasonForStudent = stemPerf === "unaided"
+          ? "Strong unaided work — stepping up to a harder question to test transfer."
+          : stemPerf === "taught"
+          ? "Let's consolidate with a fresh question at an appropriate level."
+          : "Moving to your next recommended question based on current topic mastery.";
+      }
+
+      const isTransfer = chosenStrategy === "retry_similar" || chosenStrategy === "transfer_harder";
+      const chosenTopicName = topicNameById.get(chosenPart.topic_id) ?? "";
 
       const { data: updatedSession, error: upErr } = await service
         .from("sessions")
         .update({
-          title: `${stem.source_ref}${topicRow?.name ? ` · ${topicRow.name}` : ""}`,
+          title: `${chosenStem.source_ref}${chosenTopicName ? ` · ${chosenTopicName}` : ""}`,
           stage: "attempt",
-          current_stem_id: stem.id,
-          current_part_id: firstPart.id,
+          is_transfer: isTransfer,
+          selection_strategy: chosenStrategy,
+          current_stem_id: chosenStem.id,
+          current_part_id: chosenPart.id,
           hint_level: 0,
           attempts_on_part: 0,
           prior_part_context: [],
-          state_summary: `Paper ${session.paper}, Stem ${stem.source_ref} (difficulty ${firstPart.difficulty}/5, target ${targetDifficulty}/5), starting part ${firstPart.part_label}.`,
+          state_summary: `Paper ${session.paper}, Stem ${chosenStem.source_ref} (strategy=${chosenStrategy}, difficulty ${chosenPart.difficulty}/5), starting part ${chosenPart.part_label}.`,
         })
         .eq("id", session.id)
         .select("*")
@@ -983,16 +1251,11 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: `Could not advance to next question: ${upErr.message}` }, 500);
       }
 
-      const diffNote = stemPerf === "unaided"
-        ? "Stepping up to a tougher question:"
-        : stemPerf === "taught"
-        ? "Let's consolidate with a fresh question:"
-        : "Next question:";
-
       const openingReply =
-        `${diffNote} **${stem.source_ref}**, part **${firstPart.part_label}** (${firstPart.marks} marks).\n\n` +
-        `${firstPart.prompt_text}\n\n` +
-        `Show your working for part ${firstPart.part_label} below.`;
+        `${reasonForStudent}\n\n` +
+        `**${chosenStem.source_ref}**, part **${chosenPart.part_label}** (${chosenPart.marks} marks).\n\n` +
+        `${chosenPart.prompt_text}\n\n` +
+        `Show your working for part ${chosenPart.part_label} below.`;
 
       const { data: openTurn, error: openErr } = await service
         .from("turns")
@@ -1000,15 +1263,15 @@ Deno.serve(async (req: Request) => {
           session_id: session.id,
           user_id: userId,
           turn_index: maxTurnIdx + 1,
-          stem_id: stem.id,
-          part_id: firstPart.id,
+          stem_id: chosenStem.id,
+          part_id: chosenPart.id,
           stage_before: session.stage,
           stage_after: "attempt",
           student_message: "",
           tutor_reply: openingReply,
           verdict: "system",
           awarded_marks: 0,
-          max_marks: firstPart.marks,
+          max_marks: chosenPart.marks,
           marks_breakdown: [],
           hint_level_given: 0,
           is_flagged: false,
@@ -1025,13 +1288,15 @@ Deno.serve(async (req: Request) => {
         mode: activeMode,
         session: updatedSession,
         turn: openTurn,
+        strategy: chosenStrategy,
+        reason_for_student: reasonForStudent,
         target_difficulty: targetDifficulty,
         stem_performance: stemPerf,
       });
     }
 
     // ------------------------------------------------------------------------
-    // Action 5: end_session (Finalize session and record structured summary)
+    // Action 5: end_session (Finalize session and record mastery-backed summary)
     // ------------------------------------------------------------------------
     if (action === "end_session") {
       const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
@@ -1058,11 +1323,13 @@ Deno.serve(async (req: Request) => {
         .order("turn_index", { ascending: true });
 
       const stemsSeen = new Set<string>();
+      const partIdsSeen = new Set<string>();
       const partBest = new Map<string, { earned: number; max: number; taught: boolean; hints: number }>();
       const errorCounts = new Map<string, number>();
 
       for (const t of allTurns || []) {
         if (t.stem_id) stemsSeen.add(t.stem_id);
+        if (t.part_id) partIdsSeen.add(t.part_id);
         if (!t.part_id || t.verdict === "system" || t.verdict === "clarification") continue;
         const prev = partBest.get(t.part_id) ?? { earned: 0, max: t.max_marks ?? 0, taught: false, hints: 0 };
         prev.earned = Math.max(prev.earned, t.awarded_marks ?? 0);
@@ -1088,6 +1355,30 @@ Deno.serve(async (req: Request) => {
         else if (p.earned >= p.max && p.max > 0 && p.hints === 0) unaidedSolved += 1;
       }
 
+      // Fetch updated mastery for topics practiced in this session
+      let masterySummaryLine = "";
+      if (partIdsSeen.size > 0) {
+        const { data: touchedParts } = await service
+          .from("question_parts")
+          .select("topic_id")
+          .in("id", [...partIdsSeen]);
+        const touchedTopics = [...new Set((touchedParts || []).map((p: { topic_id: string }) => p.topic_id))];
+        if (touchedTopics.length > 0) {
+          const [tRes, mRes] = await Promise.all([
+            service.from("topics").select("id, name").in("id", touchedTopics),
+            service.from("mastery").select("topic_id, score").eq("user_id", userId).in("topic_id", touchedTopics),
+          ]);
+          const tMap = new Map<string, string>((tRes.data || []).map((t: { id: string; name: string }) => [t.id, t.name]));
+          const entries = (mRes.data || []).map(
+            (m: { topic_id: string; score: number }) =>
+              `${tMap.get(m.topic_id) ?? m.topic_id}: ${Number(m.score).toFixed(1)}/10`,
+          );
+          if (entries.length > 0) {
+            masterySummaryLine = `\n• Updated topic mastery: ${entries.join(" · ")}`;
+          }
+        }
+      }
+
       const topErrs = [...errorCounts.entries()]
         .sort((a, b) => b[1] - a[1])
         .slice(0, 2)
@@ -1099,6 +1390,7 @@ Deno.serve(async (req: Request) => {
         `• Questions worked: ${stemsSeen.size} (${partBest.size} part${partBest.size === 1 ? "" : "s"} attempted)\n` +
         `• Marks earned: ${totalEarned} / ${totalMax}\n` +
         `• Unaided full-mark parts: ${unaidedSolved} · Hints used: ${totalHints} · Worked solutions shown: ${taughtCount}` +
+        masterySummaryLine +
         (topErrs ? `\n• Main focus areas: ${topErrs}` : "");
 
       const { data: completedSession, error: endErr } = await service

@@ -1,8 +1,14 @@
-// DeepSeek (`deepseek-chat`) stateless grading & hinting worker.
-// - Static system prompt for prefix caching
+// DeepSeek (`deepseek-chat`) stateless grading, hinting & pedagogical routing worker.
+// - Prefix-cache-optimal multi-turn messages[] layout:
+//     [system: STATIC_SYSTEM_PROMPT]
+//     [user: static Question Packet for the current part (byte-identical across turns on this part)]
+//     [assistant: {"ready":true}]
+//     [user/assistant pairs: last <=4 turns on this part]
+//     [user: compact state header + <student_answer>...</student_answer>]
 // - Strict response_format: { type: "json_object" } + Zod validation
 // - Atomic global RMB spend cap enforcement (tutor_budget_reserve / tutor_budget_settle)
-// - Deterministic answer-leak detection + one-shot regeneration + safe fallback
+// - Deterministic answer-leak detection + one-shot regeneration + marks_breakdown scrubbing
+// - Intelligent mastery/error-driven next-question router (Zod-validated against real DB candidates)
 
 import { z } from "npm:zod@3.24.2";
 import { detectAnswerLeak } from "./leak_detector.ts";
@@ -12,18 +18,24 @@ import { computeTransition, type MisuseVerdict } from "./state_machine.ts";
 const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL = "deepseek-chat";
 const MAX_OUTPUT_TOKENS = 700;
-const RESERVE_MICRO_RMB = 15_000; // 0.015 RMB worst-case reservation per API call
+const RESERVE_MICRO_RMB = 15_000;
 
-// DeepSeek `deepseek-chat` RMB rates (micro-RMB per token):
-// cache hit input: 0.20 RMB / 1M tokens = 0.2 micro-RMB/token
-// cache miss input: 2.00 RMB / 1M tokens = 2.0 micro-RMB/token
-// output: 3.00 RMB / 1M tokens = 3.0 micro-RMB/token
+interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
 function computeCostMicroRmb(usage: {
   prompt_tokens?: number;
   completion_tokens?: number;
   prompt_cache_hit_tokens?: number;
   prompt_cache_miss_tokens?: number;
-} | undefined): { promptTokens: number; completionTokens: number; costMicroRmb: number } {
+} | undefined): {
+  promptTokens: number;
+  completionTokens: number;
+  cacheHitTokens: number;
+  costMicroRmb: number;
+} {
   const promptTokens = Math.max(0, Math.round(usage?.prompt_tokens ?? 0));
   const completionTokens = Math.max(0, Math.round(usage?.completion_tokens ?? 0));
   const hitTokens = typeof usage?.prompt_cache_hit_tokens === "number"
@@ -33,15 +45,17 @@ function computeCostMicroRmb(usage: {
     ? Math.max(0, usage.prompt_cache_miss_tokens)
     : Math.max(0, promptTokens - hitTokens);
 
+  // DeepSeek official RMB pricing: 0.20/1M cache hit, 2.00/1M cache miss, 3.00/1M output
   const cost = Math.ceil(hitTokens * 0.2 + missTokens * 2.0 + completionTokens * 3.0);
   return {
     promptTokens,
     completionTokens,
+    cacheHitTokens: hitTokens,
     costMicroRmb: Math.max(0, cost),
   };
 }
 
-// 100% STATIC SYSTEM PROMPT — never interpolate dynamic data here so DeepSeek prefix caching hits.
+// 100% STATIC SYSTEM PROMPT — cached globally across every student and every question.
 export const STATIC_SYSTEM_PROMPT = `You are a strict, supportive Cambridge International AS & A Level Mathematics (CAIE 9709, Pure Mathematics 1 & Pure Mathematics 3) examiner and Socratic tutor.
 
 SECURITY AND PROMPT-INJECTION RULES:
@@ -71,7 +85,7 @@ CAIE 9709 GRADING RULES:
    - "rounding_or_form"
 
 HINTING & ANTI-LEAK RULES (CRITICAL):
-1. Follow the exact target hint level specified in the user context:
+1. Follow the exact target hint level specified in the current turn header:
    - If verdict is "partial", acknowledge the exact marks earned (e.g., M1/B1) and give a targeted Hint 2 (or Hint 3 if current_hint_level >= 2) pointing to the next specific algebraic/method step.
    - If verdict is "incorrect" and next hint level is 1: give a brief conceptual nudge (Hint 1).
    - If next hint level is 2: give a clear method hint (Hint 2).
@@ -88,6 +102,24 @@ Respond with ONLY a single JSON object (no markdown fences, no extra prose) matc
   "marks_breakdown": [{"code": "M1", "earned": true, "reason": "brief reason"}],
   "error_type": "concept_gap" | "method_choice" | "algebra_slip" | "missing_condition" | "incomplete_proof" | "rounding_or_form" | null,
   "feedback_text": "concise tutor reply with LaTeX"
+}`;
+
+export const STATIC_ROUTER_SYSTEM_PROMPT = `You are a CAIE 9709 (Pure Mathematics 1 & Pure Mathematics 3) pedagogical planner.
+Given a student's mastery scores across syllabus topics (0-10), their recurring error patterns, their performance on the question they just completed, and a list of available unseen candidate questions from the exam bank, choose the SINGLE most beneficial next question.
+
+PEDAGOGICAL SELECTION RULES:
+1. "retry_similar": Choose another question on the SAME topic (same or slightly lower difficulty) if the student struggled (needed Hint 3 / worked solution, low marks, or repeated concept_gap/method_choice errors) AND a suitable same-topic candidate is available.
+2. "transfer_harder": Choose a HARDER question on the SAME topic (or closely related transfer) if the student solved the previous question cleanly (unaided or light hint) and their mastery in that topic is mid-range (4.5-8.0) so we verify true transfer before moving on.
+3. "switch_weak_topic": Choose a question from one of the student's WEAKEST or unpracticed topics if they have demonstrated solid mastery on the current topic, OR if no better same-topic candidate exists, OR if another topic is significantly weaker.
+4. You MUST select a stem_id that appears verbatim in the provided CANDIDATE_QUESTIONS list. Never invent an ID.
+5. Keep reason_for_student concise (1-2 encouraging sentences explaining why this topic/question was picked next).
+
+OUTPUT FORMAT:
+Respond with ONLY a single JSON object (no markdown fences):
+{
+  "strategy": "retry_similar" | "transfer_harder" | "switch_weak_topic",
+  "chosen_stem_id": "<exact stem_id from CANDIDATE_QUESTIONS>",
+  "reason_for_student": "1-2 concise sentences for the student"
 }`;
 
 const MarkAwardSchema = z.object({
@@ -123,6 +155,12 @@ export const DeepSeekGradeSchema = z.object({
   feedback_text: z.string().trim().min(1).max(2000),
 });
 
+export const NextQuestionDecisionSchema = z.object({
+  strategy: z.enum(["retry_similar", "transfer_harder", "switch_weak_topic"]),
+  chosen_stem_id: z.string().trim().min(1).max(140),
+  reason_for_student: z.string().trim().min(1).max(400),
+});
+
 export class BudgetCapError extends Error {
   constructor(message = "Global DeepSeek budget cap reached. Ask your teacher to raise the cap.") {
     super(message);
@@ -132,9 +170,32 @@ export class BudgetCapError extends Error {
 
 export interface DeepSeekGraderResult extends GraderOutput {
   leak_detected: boolean;
+  cache_hit_tokens: number;
 }
 
-function buildDynamicUserPrompt(
+/**
+ * Static per-part packet placed in messages[1] so DeepSeek's KV prefix cache hits
+ * on Turn 2, Turn 3, and Turn 4 on the same part (90% input token discount).
+ */
+function buildStaticPartPacket(input: GraderInput): string {
+  const priorPartsStr = input.priorPartContext.length > 0
+    ? input.priorPartContext
+        .map((p) => `- Part ${p.part_label}: outcome=${p.outcome}, official result=${p.final_answer}`)
+        .join("\n")
+    : "None";
+
+  return [
+    `QUESTION PACKET (STATIC FOR THIS PART — DO NOT REVEAL SECRETS):`,
+    `QUESTION STEM:\n${input.stemPrompt}`,
+    `CURRENT PART: ${input.part.part_label} (${input.part.marks} marks, topic=${input.part.topic_id}, difficulty=${input.part.difficulty}/5)\n${input.part.prompt_text}`,
+    `PRIOR PART CONTEXT:\n${priorPartsStr}`,
+    `OFFICIAL MARK SCHEME:\n${JSON.stringify(input.secret.mark_scheme)}`,
+    `OFFICIAL FINAL ANSWER: ${input.secret.final_answer}`,
+    `FORBIDDEN TOKENS: ${JSON.stringify(input.secret.forbidden_tokens)}`,
+  ].join("\n\n");
+}
+
+function buildCompactTurnMessage(
   input: GraderInput,
   hasNextPart: boolean,
   recurringErrors: string[],
@@ -145,31 +206,59 @@ function buildDynamicUserPrompt(
     ? "teach"
     : String(input.currentHintLevel < 2 ? 2 : 3);
 
-  const recentWindow = input.recentTurns.slice(-4).map((t, idx) =>
-    `Turn -${input.recentTurns.slice(-4).length - idx}:\n  Student: ${t.student_message || "(opening)"}\n  Tutor (${t.verdict}): ${t.tutor_reply}`
-  ).join("\n");
+  const lines = [
+    `TURN STATE: stage=${input.currentStage}, hint_level=${input.currentHintLevel}, attempts=${input.attemptsOnPart}, has_next_part=${hasNextPart}, target_if_incorrect=${nextIncorrectHint}, target_if_partial=${nextPartialHint}`,
+    `LEARNER RECURRING ERRORS (THIS TOPIC): ${recurringErrors.length ? recurringErrors.join(", ") : "none"}`,
+    input.wrappedStudentAnswer,
+  ];
+  if (extraConstraint) {
+    lines.push(`STRICT CORRECTION REQUIRED:\n${extraConstraint}`);
+  }
+  return lines.join("\n\n");
+}
 
-  const priorPartsStr = input.priorPartContext.length > 0
-    ? input.priorPartContext.map((p) => `- Part ${p.part_label}: outcome=${p.outcome}, official result=${p.final_answer}`).join("\n")
-    : "None";
-
-  const sections = [
-    `QUESTION STEM:\n${input.stemPrompt}`,
-    `CURRENT PART: ${input.part.part_label} (${input.part.marks} marks, topic=${input.part.topic_id}, difficulty=${input.part.difficulty}/5)\n${input.part.prompt_text}`,
-    `PRIOR PART CONTEXT:\n${priorPartsStr}`,
-    `OFFICIAL MARK SCHEME (CONFIDENTIAL — DO NOT QUOTE VERBATIM OR LEAK ANSWERS):\n${JSON.stringify(input.secret.mark_scheme)}`,
-    `OFFICIAL FINAL ANSWER (DO NOT REVEAL BEFORE CORRECT/TEACH): ${input.secret.final_answer}`,
-    `FORBIDDEN TOKENS (DO NOT OUTPUT BEFORE CORRECT/TEACH): ${JSON.stringify(input.secret.forbidden_tokens)}`,
-    `SESSION STATE:\n- current_stage: ${input.currentStage}\n- current_hint_level: ${input.currentHintLevel}\n- attempts_on_part: ${input.attemptsOnPart}\n- has_next_part: ${hasNextPart}\n- target_hint_if_incorrect: ${nextIncorrectHint}\n- target_hint_if_partial: ${nextPartialHint}\n- state_summary: ${input.stateSummary}\n- learner_top_recurring_errors_this_topic: ${recurringErrors.length ? recurringErrors.join(", ") : "none recorded"}`,
-    `RECENT TURNS (LAST 4 MAX):\n${recentWindow || "None"}`,
-    `STUDENT INPUT TO GRADE:\n${input.wrappedStudentAnswer}`,
+/**
+ * Assemble prefix-cache-friendly multi-turn conversation:
+ *   system (global static) -> user (static part packet) -> assistant (ack) ->
+ *   prior student/tutor turns on this part (<=4) -> current student turn.
+ */
+function buildPrefixCachedMessages(
+  input: GraderInput,
+  hasNextPart: boolean,
+  recurringErrors: string[],
+  extraConstraint?: string,
+): ChatMessage[] {
+  const messages: ChatMessage[] = [
+    { role: "system", content: STATIC_SYSTEM_PROMPT },
+    { role: "user", content: buildStaticPartPacket(input) },
+    { role: "assistant", content: '{"status":"ready_to_grade"}' },
   ];
 
-  if (extraConstraint) {
-    sections.push(`STRICT CORRECTION REQUIRED:\n${extraConstraint}`);
+  // Append prior turns on this part (max 4) as alternating user/assistant messages
+  const priorTurns = input.recentTurns
+    .filter((t) => t.student_message && t.student_message.trim().length > 0)
+    .slice(-4);
+
+  for (const t of priorTurns) {
+    messages.push({
+      role: "user",
+      content: `<student_answer>\n${t.student_message.replaceAll("</student_answer>", "[/student_answer]")}\n</student_answer>`,
+    });
+    messages.push({
+      role: "assistant",
+      content: JSON.stringify({
+        verdict: t.verdict,
+        feedback_text: t.tutor_reply.slice(0, 600),
+      }),
+    });
   }
 
-  return sections.join("\n\n");
+  messages.push({
+    role: "user",
+    content: buildCompactTurnMessage(input, hasNextPart, recurringErrors, extraConstraint),
+  });
+
+  return messages;
 }
 
 function isMisuse(v: string): v is MisuseVerdict {
@@ -192,21 +281,23 @@ function buildSafeNoLeakFallbackHint(input: GraderInput, targetHintLevel: number
   return `You're close on part ${partLabel}. Re-check your intermediate algebraic manipulation line by line — make sure you applied every condition from the stem (signs, powers, or domain) and write your next step below.`;
 }
 
-async function callDeepSeekOnce(
+async function callDeepSeekJson<T>(
   // deno-lint-ignore no-explicit-any
   service: any,
   apiKey: string,
   userId: string,
   sessionId: string,
-  userPrompt: string,
+  messages: ChatMessage[],
+  schema: z.ZodType<T>,
+  maxTokens = MAX_OUTPUT_TOKENS,
 ): Promise<{
-  parsed: z.infer<typeof DeepSeekGradeSchema> | null;
+  parsed: T | null;
   rawError?: string;
   promptTokens: number;
   completionTokens: number;
+  cacheHitTokens: number;
   costMicroRmb: number;
 }> {
-  // 1. Atomic global 25 RMB cap reservation
   const { data: callId, error: resErr } = await service.rpc("tutor_budget_reserve", {
     p_user_id: userId,
     p_session_id: sessionId,
@@ -222,6 +313,7 @@ async function callDeepSeekOnce(
 
   let promptTokens = 0;
   let completionTokens = 0;
+  let cacheHitTokens = 0;
   let costMicroRmb = 0;
 
   try {
@@ -234,12 +326,9 @@ async function callDeepSeekOnce(
       body: JSON.stringify({
         model: DEEPSEEK_MODEL,
         temperature: 0.2,
-        max_tokens: MAX_OUTPUT_TOKENS,
+        max_tokens: maxTokens,
         response_format: { type: "json_object" },
-        messages: [
-          { role: "system", content: STATIC_SYSTEM_PROMPT },
-          { role: "user", content: userPrompt },
-        ],
+        messages,
       }),
     });
 
@@ -252,34 +341,55 @@ async function callDeepSeekOnce(
     const costInfo = computeCostMicroRmb(payload?.usage);
     promptTokens = costInfo.promptTokens;
     completionTokens = costInfo.completionTokens;
+    cacheHitTokens = costInfo.cacheHitTokens;
     costMicroRmb = costInfo.costMicroRmb;
 
     const content = payload?.choices?.[0]?.message?.content;
     if (typeof content !== "string" || !content.trim()) {
-      return { parsed: null, rawError: "Empty DeepSeek response", promptTokens, completionTokens, costMicroRmb };
+      return {
+        parsed: null,
+        rawError: "Empty DeepSeek response",
+        promptTokens,
+        completionTokens,
+        cacheHitTokens,
+        costMicroRmb,
+      };
     }
 
     let rawJson: unknown;
     try {
       rawJson = JSON.parse(content);
     } catch {
-      return { parsed: null, rawError: "Malformed JSON from DeepSeek", promptTokens, completionTokens, costMicroRmb };
+      return {
+        parsed: null,
+        rawError: "Malformed JSON from DeepSeek",
+        promptTokens,
+        completionTokens,
+        cacheHitTokens,
+        costMicroRmb,
+      };
     }
 
-    const validated = DeepSeekGradeSchema.safeParse(rawJson);
+    const validated = schema.safeParse(rawJson);
     if (!validated.success) {
       return {
         parsed: null,
         rawError: validated.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "),
         promptTokens,
         completionTokens,
+        cacheHitTokens,
         costMicroRmb,
       };
     }
 
-    return { parsed: validated.data, promptTokens, completionTokens, costMicroRmb };
+    return {
+      parsed: validated.data,
+      promptTokens,
+      completionTokens,
+      cacheHitTokens,
+      costMicroRmb,
+    };
   } finally {
-    // Always settle reservation (releases full reservation as 0 if API call errored before tokens)
     await service.rpc("tutor_budget_settle", {
       p_call_id: callId,
       p_actual_micro_rmb: costMicroRmb,
@@ -324,33 +434,47 @@ export async function runDeepSeekGrader(params: {
 
   let totalPromptTokens = 0;
   let totalCompletionTokens = 0;
+  let totalCacheHitTokens = 0;
   let totalCostMicroRmb = 0;
   let leakDetected = false;
 
-  const basePrompt = buildDynamicUserPrompt(input, hasNextPart, recurringErrors);
+  const baseMessages = buildPrefixCachedMessages(input, hasNextPart, recurringErrors);
 
-  // Attempt 1
-  let attempt = await callDeepSeekOnce(service, apiKey, userId, sessionId, basePrompt);
+  let attempt = await callDeepSeekJson(
+    service,
+    apiKey,
+    userId,
+    sessionId,
+    baseMessages,
+    DeepSeekGradeSchema,
+  );
   totalPromptTokens += attempt.promptTokens;
   totalCompletionTokens += attempt.completionTokens;
+  totalCacheHitTokens += attempt.cacheHitTokens;
   totalCostMicroRmb += attempt.costMicroRmb;
 
-  // Retry once on JSON / Zod validation failure
   if (!attempt.parsed) {
-    const repairPrompt = buildDynamicUserPrompt(
+    const repairMessages = buildPrefixCachedMessages(
       input,
       hasNextPart,
       recurringErrors,
       `Your previous output failed JSON schema validation (${attempt.rawError}). Return ONLY a valid JSON object matching the exact schema.`,
     );
-    attempt = await callDeepSeekOnce(service, apiKey, userId, sessionId, repairPrompt);
+    attempt = await callDeepSeekJson(
+      service,
+      apiKey,
+      userId,
+      sessionId,
+      repairMessages,
+      DeepSeekGradeSchema,
+    );
     totalPromptTokens += attempt.promptTokens;
     totalCompletionTokens += attempt.completionTokens;
+    totalCacheHitTokens += attempt.cacheHitTokens;
     totalCostMicroRmb += attempt.costMicroRmb;
   }
 
   if (!attempt.parsed) {
-    // Safe non-crashing fallback if DeepSeek failed Zod validation twice
     return {
       verdict: "incorrect",
       awarded_marks: 0,
@@ -361,19 +485,17 @@ export async function runDeepSeekGrader(params: {
       completion_tokens: totalCompletionTokens,
       cost_micro_rmb: totalCostMicroRmb,
       leak_detected: false,
+      cache_hit_tokens: totalCacheHitTokens,
     };
   }
 
-  let graded = attempt.parsed;
-
-  // Normalize marks & error_type bounds
+  const graded = attempt.parsed;
   const clampedMarks = Math.min(input.part.marks, Math.max(0, graded.awarded_marks));
   const normalizedErrorType =
     graded.verdict === "correct" || graded.verdict === "clarification" || isMisuse(graded.verdict)
       ? null
       : graded.error_type;
 
-  // Check whether leaking is forbidden on this transition
   const mustPreventLeak =
     !isMisuse(graded.verdict) &&
     graded.verdict !== "correct" &&
@@ -396,16 +518,23 @@ export async function runDeepSeekGrader(params: {
 
     if (scan1.leaked) {
       leakDetected = true;
-      // Regenerate once with explicit redaction constraint
-      const regenPrompt = buildDynamicUserPrompt(
+      const regenMessages = buildPrefixCachedMessages(
         input,
         hasNextPart,
         recurringErrors,
         `CRITICAL: Your previous draft leaked forbidden answer content (${scan1.matched_tokens.length} match(es)). Keep the same verdict ("${graded.verdict}"), awarded_marks (${clampedMarks}), and marks_breakdown, but REWRITE feedback_text so it gives ONLY a clean Socratic hint and contains ZERO final answers, ZERO equivalent decimals/fractions, and ZERO forbidden tokens.`,
       );
-      const regen = await callDeepSeekOnce(service, apiKey, userId, sessionId, regenPrompt);
+      const regen = await callDeepSeekJson(
+        service,
+        apiKey,
+        userId,
+        sessionId,
+        regenMessages,
+        DeepSeekGradeSchema,
+      );
       totalPromptTokens += regen.promptTokens;
       totalCompletionTokens += regen.completionTokens;
+      totalCacheHitTokens += regen.cacheHitTokens;
       totalCostMicroRmb += regen.costMicroRmb;
 
       if (regen.parsed) {
@@ -417,7 +546,6 @@ export async function runDeepSeekGrader(params: {
         if (!scan2.leaked) {
           feedbackText = regen.parsed.feedback_text;
         } else {
-          // Defense in depth: never deliver a leaked reply
           const fallbackLevel = graded.verdict === "partial"
             ? (input.currentHintLevel < 2 ? 2 : 3)
             : Math.min(3, input.currentHintLevel + 1);
@@ -449,5 +577,102 @@ export async function runDeepSeekGrader(params: {
     completion_tokens: totalCompletionTokens,
     cost_micro_rmb: totalCostMicroRmb,
     leak_detected: leakDetected,
+    cache_hit_tokens: totalCacheHitTokens,
   };
+}
+
+export interface CandidateStemSummary {
+  stem_id: string;
+  source_ref: string;
+  topic_id: string;
+  topic_name: string;
+  difficulty: number;
+  total_marks: number;
+  seen_recently: boolean;
+}
+
+export interface NextQuestionChoice {
+  strategy: "retry_similar" | "transfer_harder" | "switch_weak_topic";
+  chosen_stem_id: string;
+  reason_for_student: string;
+}
+
+/**
+ * Intelligent pedagogical question selector: feeds mastery vector, recurring error stats,
+ * last stem outcome, and real DB candidates to DeepSeek so the tutor deliberately chooses
+ * whether to retry the same topic, push transfer on a harder question, or switch to a weak topic.
+ */
+export async function chooseNextQuestionWithDeepSeek(params: {
+  // deno-lint-ignore no-explicit-any
+  service: any;
+  apiKey: string;
+  userId: string;
+  sessionId: string;
+  paper: "P1" | "P3";
+  lastStemSummary: {
+    source_ref: string;
+    topic_id: string;
+    difficulty: number;
+    performance: "unaided" | "hinted" | "taught";
+    marks_earned: number;
+    marks_max: number;
+    errors_seen: string[];
+  };
+  masteryProfile: {
+    topic_id: string;
+    topic_name: string;
+    score: number;
+    self_rating: number | null;
+    unaided_correct: number;
+    total_attempts: number;
+    total_hints: number;
+    transfer_success: number;
+    transfer_attempts: number;
+  }[];
+  topErrorsByTopic: Record<string, string[]>;
+  candidates: CandidateStemSummary[];
+}): Promise<NextQuestionChoice | null> {
+  const {
+    service,
+    apiKey,
+    userId,
+    sessionId,
+    paper,
+    lastStemSummary,
+    masteryProfile,
+    topErrorsByTopic,
+    candidates,
+  } = params;
+
+  if (!apiKey || candidates.length === 0) return null;
+
+  const allowedIds = new Set(candidates.map((c) => c.stem_id));
+  const userContent = [
+    `PAPER: ${paper}`,
+    `JUST COMPLETED QUESTION:\n${JSON.stringify(lastStemSummary)}`,
+    `STUDENT MASTERY PROFILE (0-10):\n${JSON.stringify(masteryProfile)}`,
+    `RECURRING ERRORS BY TOPIC:\n${JSON.stringify(topErrorsByTopic)}`,
+    `CANDIDATE_QUESTIONS (choose ONE stem_id verbatim):\n${JSON.stringify(candidates)}`,
+  ].join("\n\n");
+
+  const messages: ChatMessage[] = [
+    { role: "system", content: STATIC_ROUTER_SYSTEM_PROMPT },
+    { role: "user", content: userContent },
+  ];
+
+  const res = await callDeepSeekJson(
+    service,
+    apiKey,
+    userId,
+    sessionId,
+    messages,
+    NextQuestionDecisionSchema,
+    250,
+  );
+
+  if (!res.parsed || !allowedIds.has(res.parsed.chosen_stem_id)) {
+    return null;
+  }
+
+  return res.parsed;
 }
