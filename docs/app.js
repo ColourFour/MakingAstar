@@ -103,7 +103,9 @@
   }
 
   function formatPlainToHtml(text) {
-    return escapeHtml(text).replace(/\n/g, "<br>");
+    return escapeHtml(text)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\n/g, "<br>");
   }
 
   function formatShortDate(iso) {
@@ -574,10 +576,26 @@
       body: payload,
     });
     if (error) {
+      if (error.context && typeof error.context.json === "function") {
+        try {
+          const body = await error.context.json();
+          if (body?.profile) {
+            state.profile = { ...state.profile, ...body.profile };
+            syncComposerLockState();
+          }
+          if (body?.error) {
+            throw new Error(body.error);
+          }
+        } catch (parseErr) {
+          if (parseErr instanceof Error && parseErr.message && parseErr !== error) {
+            throw parseErr;
+          }
+        }
+      }
       const msg = error.message || "";
       if (msg.includes("Failed to send a request") || msg.includes("404") || msg.includes("FunctionsFetchError")) {
         throw new Error(
-          `Edge Function '${CFG.TURN_FUNCTION_NAME}' is not deployed yet (coming in Step 3). Auth, RLS, topics, KaTeX, and MathLive are active.`
+          `Edge Function '${CFG.TURN_FUNCTION_NAME}' is unreachable.`
         );
       }
       throw new Error(msg || "Tutor request failed.");

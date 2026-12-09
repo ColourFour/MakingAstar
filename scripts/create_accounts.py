@@ -370,7 +370,12 @@ def main() -> int:
                 pw = prev.get("password", "(existing — pass --reset-passwords to rotate)")
             reused += 1
         else:
-            pw = generate_password()
+            prev_pw = prev.get("password", "")
+            pw = (
+                prev_pw
+                if (prev_pw and not prev_pw.startswith("(existing") and not args.reset_passwords)
+                else generate_password()
+            )
             uid = client.create_user(acc["email"], pw, acc["role"], acc["username"])
             created += 1
 
