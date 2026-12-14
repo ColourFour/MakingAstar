@@ -118,6 +118,19 @@
 
   /* ---------- Data Loading ---------- */
 
+  async function fetchAllPages(buildQuery) {
+    const out = [];
+    const pageSize = 1000;
+    for (let from = 0; from < 20000; from += pageSize) {
+      const { data, error } = await buildQuery().range(from, from + pageSize - 1);
+      if (error) return { data: null, error };
+      const rows = data || [];
+      out.push(...rows);
+      if (rows.length < pageSize) break;
+    }
+    return { data: out, error: null };
+  }
+
   async function loadAllData() {
     showNotice("");
     const [profRes, topicsRes, flagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
@@ -126,8 +139,8 @@
         sb.from("topics").select("*").order("paper", { ascending: true }).order("sort_order", { ascending: true }),
         sb.from("turns").select("*").eq("is_flagged", true).order("created_at", { ascending: false }).limit(200),
         sb.from("tutor_budget").select("*").eq("id", true).maybeSingle(),
-        sb.from("question_stems").select("id, paper, source_ref, total_marks, active").eq("active", true),
-        sb.from("question_parts").select("id, stem_id, topic_id, difficulty, marks"),
+        fetchAllPages(() => sb.from("question_stems").select("id, paper, source_ref, total_marks, active").eq("active", true).order("id", { ascending: true })),
+        fetchAllPages(() => sb.from("question_parts").select("id, stem_id, topic_id, difficulty, marks").order("id", { ascending: true })),
         sb.from("question_part_secrets").select("part_id", { count: "exact", head: true }),
         sb.from("turns").select("prompt_tokens, completion_tokens, leak_detected").neq("verdict", "system").limit(2000),
       ]);

@@ -84,6 +84,67 @@ interface SessionRow {
   summary_markdown: string | null;
 }
 
+interface ActiveStemInfo {
+  id: string;
+  paper: "P1" | "P3";
+  source_ref: string;
+  prompt_text: string;
+  total_marks: number;
+  exam_year: number | null;
+}
+
+// deno-lint-ignore no-explicit-any
+async function loadActivePaperStemsWithFirstParts(
+  // deno-lint-ignore no-explicit-any
+  service: any,
+  paper: "P1" | "P3",
+): Promise<{ stems: ActiveStemInfo[]; firstPartByStem: Map<string, PartInfo> }> {
+  const stems: ActiveStemInfo[] = [];
+  const firstPartByStem = new Map<string, PartInfo>();
+  const pageSize = 1000;
+
+  for (let from = 0; from < 10000; from += pageSize) {
+    const { data, error } = await service
+      .from("question_parts")
+      .select(
+        "id, stem_id, part_label, part_order, topic_id, prompt_text, difficulty, marks, question_stems!inner(id, paper, source_ref, prompt_text, total_marks, exam_year, active)",
+      )
+      .eq("part_order", 1)
+      .eq("question_stems.paper", paper)
+      .eq("question_stems.active", true)
+      .order("stem_id", { ascending: true })
+      .range(from, from + pageSize - 1);
+
+    if (error) throw new Error(`Failed to load ${paper} questions: ${error.message}`);
+    const rows = data || [];
+    for (const row of rows) {
+      const s = Array.isArray(row.question_stems) ? row.question_stems[0] : row.question_stems;
+      if (!s || firstPartByStem.has(s.id)) continue;
+      stems.push({
+        id: s.id,
+        paper: s.paper,
+        source_ref: s.source_ref,
+        prompt_text: s.prompt_text,
+        total_marks: Number(s.total_marks ?? 0),
+        exam_year: s.exam_year != null ? Number(s.exam_year) : null,
+      });
+      firstPartByStem.set(s.id, {
+        id: row.id,
+        stem_id: row.stem_id,
+        part_label: row.part_label,
+        part_order: Number(row.part_order),
+        topic_id: row.topic_id,
+        prompt_text: row.prompt_text,
+        difficulty: Number(row.difficulty),
+        marks: Number(row.marks),
+      });
+    }
+    if (rows.length < pageSize) break;
+  }
+
+  return { stems, firstPartByStem };
+}
+
 // deno-lint-ignore no-explicit-any
 async function pickNextStemForStudent(
   // deno-lint-ignore no-explicit-any
@@ -92,15 +153,8 @@ async function pickNextStemForStudent(
   paper: "P1" | "P3",
   options?: { excludeStemIds?: Set<string>; targetDifficulty?: number | null },
 ) {
-  const { data: stems, error: stemErr } = await service
-    .from("question_stems")
-    .select("id, paper, source_ref, prompt_text, total_marks")
-    .eq("paper", paper)
-    .eq("active", true)
-    .order("created_at", { ascending: true });
-
-  if (stemErr) throw new Error(`Failed to load question stems: ${stemErr.message}`);
-  if (!stems || stems.length === 0) {
+  const { stems, firstPartByStem } = await loadActivePaperStemsWithFirstParts(service, paper);
+  if (stems.length === 0) {
     throw new Error(`No active ${paper} questions are seeded yet.`);
   }
 
@@ -109,8 +163,8 @@ async function pickNextStemForStudent(
     .select("current_stem_id")
     .eq("user_id", userId)
     .eq("paper", paper)
-    .order("created_at", { ascending: false })
-    .limit(10);
+    .order("started_at", { ascending: false })
+    .limit(20);
 
   const usedIds = new Set<string>(
     (recentSessions || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean),
@@ -129,20 +183,9 @@ async function pickNextStemForStudent(
     masteryMap.set(row.topic_id, Number(row.score));
   }
 
-  const { data: firstParts } = await service
-    .from("question_parts")
-    .select("id, stem_id, part_label, part_order, topic_id, prompt_text, difficulty, marks")
-    .in("stem_id", stems.map((s: { id: string }) => s.id))
-    .eq("part_order", 1);
-
-  const firstPartByStem = new Map<string, PartInfo>();
-  for (const p of firstParts || []) {
-    firstPartByStem.set(p.stem_id, p);
-  }
-
   const candidates = stems
-    .filter((s: { id: string }) => firstPartByStem.has(s.id))
-    .sort((a: { id: string }, b: { id: string }) => {
+    .filter((s) => firstPartByStem.has(s.id))
+    .sort((a, b) => {
       const aExcl = excludeIds.has(a.id) ? 1 : 0;
       const bExcl = excludeIds.has(b.id) ? 1 : 0;
       if (aExcl !== bExcl) return aExcl - bExcl;
@@ -162,7 +205,10 @@ async function pickNextStemForStudent(
 
       const aScore = masteryMap.get(aPart.topic_id) ?? 5;
       const bScore = masteryMap.get(bPart.topic_id) ?? 5;
-      return aScore - bScore;
+      if (aScore !== bScore) return aScore - bScore;
+
+      // Prefer recent exam papers when mastery & difficulty tie
+      return (b.exam_year ?? 0) - (a.exam_year ?? 0);
     });
 
   if (candidates.length === 0) {
@@ -1030,7 +1076,7 @@ Deno.serve(async (req: Request) => {
       const targetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
 
       // Load full mastery profile, error stats, topics, and candidate stems for intelligent routing
-      const [topicsRes, masteryRes, errStatsRes, allStemsRes, recentSessRes] = await Promise.all([
+      const [topicsRes, masteryRes, errStatsRes, recentSessRes, loadedBank] = await Promise.all([
         service
           .from("topics")
           .select("id, name, sort_order")
@@ -1048,17 +1094,13 @@ Deno.serve(async (req: Request) => {
           .gt("occurrences", 0)
           .order("occurrences", { ascending: false }),
         service
-          .from("question_stems")
-          .select("id, paper, source_ref, prompt_text, total_marks")
-          .eq("paper", session.paper)
-          .eq("active", true),
-        service
           .from("sessions")
           .select("current_stem_id")
           .eq("user_id", userId)
           .eq("paper", session.paper)
-          .order("created_at", { ascending: false })
-          .limit(12),
+          .order("started_at", { ascending: false })
+          .limit(20),
+        loadActivePaperStemsWithFirstParts(service, session.paper),
       ]);
 
       const topicsList = topicsRes.data || [];
@@ -1093,19 +1135,11 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      const allStems = allStemsRes.data || [];
+      const allStems = loadedBank.stems;
+      const firstPartByStem = loadedBank.firstPartByStem;
       const recentUsedStems = new Set<string>(
         (recentSessRes.data || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean),
       );
-
-      const { data: allFirstParts } = await service
-        .from("question_parts")
-        .select("id, stem_id, part_label, part_order, topic_id, prompt_text, difficulty, marks")
-        .in("stem_id", allStems.map((s: { id: string }) => s.id))
-        .eq("part_order", 1);
-
-      const firstPartByStem = new Map<string, PartInfo>();
-      for (const p of allFirstParts || []) firstPartByStem.set(p.stem_id, p);
 
       // Build a diverse shortlist of up to 8 real DB candidates:
       // up to 3 from the same topic (retry_similar / transfer_harder) + up to 5 from weakest other topics (switch_weak_topic)
