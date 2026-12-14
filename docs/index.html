@@ -177,59 +177,148 @@
       </div>
 
       <div class="composer-wrap">
-        <form id="composer-form" class="composer-box">
-          <!-- Collapsible MathLive Keyboard Drawer -->
-          <div id="math-drawer" class="math-drawer hidden">
-            <div class="math-shortcuts" aria-label="Quick math templates">
-              <button class="math-chip" type="button" data-latex="\frac{#@}{#?}">a/b</button>
-              <button class="math-chip" type="button" data-latex="^{#?}">xⁿ</button>
-              <button class="math-chip" type="button" data-latex="\sqrt{#@}">√x</button>
-              <button class="math-chip" type="button" data-latex="\int_{#?}^{#?} #0 \, dx">∫ dx</button>
-              <button class="math-chip" type="button" data-latex="\frac{d}{dx}\left(#@\right)">d/dx</button>
-              <button class="math-chip" type="button" data-latex="\pi">π</button>
-              <button class="math-chip" type="button" data-latex="\theta">θ</button>
-              <button class="math-chip" type="button" data-latex="\pm">±</button>
-              <button class="math-chip" type="button" data-latex="\le">≤</button>
-              <button class="math-chip" type="button" data-latex="\ge">≥</button>
-              <button class="math-chip" type="button" data-latex="\ln\left(#@\right)">ln</button>
-              <button class="math-chip" type="button" data-latex="e^{#?}">eˣ</button>
-            </div>
-            <math-field id="math-field" virtual-keyboard-mode="manual"></math-field>
-            <div class="math-drawer-actions">
-              <span class="math-drawer-hint">Build an expression visually, then insert it into your working.</span>
-              <div style="display:flex;gap:6px;">
-                <button id="math-clear-btn" class="btn-ghost" type="button">Clear</button>
-                <button id="math-insert-btn" class="btn-tool active" type="button">Insert math</button>
+        <div class="composer-shell">
+          <canvas id="composer-snow-canvas" class="composer-snow-canvas" aria-hidden="true"></canvas>
+          <svg
+            class="composer-snow-cap"
+            viewBox="0 0 1200 22"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="composerSnowGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.92" />
+                <stop offset="65%" stop-color="#e5f0fb" stop-opacity="0.82" />
+                <stop offset="100%" stop-color="#c6d9ee" stop-opacity="0.35" />
+              </linearGradient>
+            </defs>
+            <path
+              fill="url(#composerSnowGrad)"
+              d="M22,22 C52,11 94,9 148,12 C210,15 262,5 336,7 C412,9 468,14 548,9 C630,4 704,5 786,10 C868,15 942,6 1020,10 C1086,13 1144,10 1178,22 Z"
+            />
+          </svg>
+
+          <form id="composer-form" class="composer-box">
+            <!-- Collapsible MathLive Keyboard Drawer -->
+            <div id="math-drawer" class="math-drawer hidden" aria-label="Visual math editor">
+              <div class="math-drawer-header">
+                <span class="math-drawer-title">Visual Math Editor</span>
+                <button
+                  id="math-close-btn"
+                  class="icon-btn math-close-btn"
+                  type="button"
+                  aria-label="Close math editor"
+                  title="Close math editor (Esc)"
+                >
+                  ✕
+                </button>
+              </div>
+              <div class="math-shortcuts" aria-label="Quick math templates">
+                <button class="math-chip" type="button" data-latex="\frac{#@}{#?}">a/b</button>
+                <button class="math-chip" type="button" data-latex="^{#?}">xⁿ</button>
+                <button class="math-chip" type="button" data-latex="\sqrt{#@}">√x</button>
+                <button class="math-chip" type="button" data-latex="\int_{#?}^{#?} #0 \, \mathrm{d}x">∫ dx</button>
+                <button class="math-chip" type="button" data-latex="\frac{\mathrm{d}}{\mathrm{d}x}\left(#@\right)">d/dx</button>
+                <button class="math-chip" type="button" data-latex="\pi">π</button>
+                <button class="math-chip" type="button" data-latex="\theta">θ</button>
+                <button class="math-chip" type="button" data-latex="\pm">±</button>
+                <button class="math-chip" type="button" data-latex="\le">≤</button>
+                <button class="math-chip" type="button" data-latex="\ge">≥</button>
+                <button class="math-chip" type="button" data-latex="\ln\left(#@\right)">ln</button>
+                <button class="math-chip" type="button" data-latex="\mathrm{e}^{#?}">eˣ</button>
+              </div>
+              <math-field id="math-field" virtual-keyboard-mode="manual"></math-field>
+              <div class="math-drawer-actions">
+                <span class="math-drawer-hint">Build an expression visually, then insert it — or click ∑ Math / ✕ to close.</span>
+                <div style="display:flex;gap:6px;">
+                  <button id="math-clear-btn" class="btn-ghost" type="button">Clear</button>
+                  <button id="math-insert-btn" class="btn-tool active" type="button">Insert math</button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div id="katex-preview" class="katex-preview hidden">
-            <div class="katex-preview-label">Preview</div>
-            <div id="katex-preview-body"></div>
-          </div>
-
-          <textarea
-            id="composer-input"
-            class="composer-textarea"
-            rows="2"
-            placeholder="Write your working here... Use $...$ for math or click ∑ Math."
-          ></textarea>
-
-          <div class="composer-footer">
-            <div class="composer-tools">
-              <button id="math-toggle-btn" class="btn-tool" type="button">∑ Math</button>
+            <div id="katex-preview" class="katex-preview hidden">
+              <div class="katex-preview-label">Live Math Preview</div>
+              <div id="katex-preview-body"></div>
             </div>
-            <div class="composer-right">
-              <span id="char-count" class="char-count">0 / 1500</span>
-              <button id="send-btn" class="btn-send" type="submit" aria-label="Send working" title="Send (Enter)">
-                ↑
-              </button>
+
+            <textarea
+              id="composer-input"
+              class="composer-textarea"
+              rows="2"
+              placeholder="Write your working here... Try x^1/2, 3/4, dy/dx, or click ∑ Math."
+            ></textarea>
+
+            <div class="composer-footer">
+              <div class="composer-tools">
+                <button
+                  id="math-toggle-btn"
+                  class="btn-tool"
+                  type="button"
+                  aria-expanded="false"
+                  aria-pressed="false"
+                >
+                  ∑ Math
+                </button>
+                <button
+                  id="part-template-btn"
+                  class="btn-tool hidden"
+                  type="button"
+                  title="Insert part labels into your answer box"
+                >
+                  (a) (b)
+                </button>
+              </div>
+              <div class="composer-right">
+                <span id="char-count" class="char-count">0 / 1500</span>
+                <button id="send-btn" class="btn-send" type="submit" aria-label="Send working" title="Send (Enter)">
+                  ↑
+                </button>
+              </div>
             </div>
-          </div>
-        </form>
+          </form>
+        </div>
       </div>
     </section>
+  </div>
+
+  <!-- Session 1 Topic Self-Check Modal Overlay -->
+  <div
+    id="onboarding-overlay"
+    class="onboarding-overlay hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="onboarding-modal-title"
+  >
+    <div class="onboarding-modal">
+      <div class="onboarding-modal-header">
+        <div>
+          <div class="onboarding-kicker">Session 1 · Diagnostic Starting Point</div>
+          <h2 id="onboarding-modal-title">Rate Your Confidence</h2>
+          <p id="onboarding-modal-subtitle" class="onboarding-subtitle">
+            Rate each CAIE 9709 syllabus topic from 0 (know nothing) to 10 (know everything). Your tutor uses this only as a starting point and updates your profile from your real working.
+          </p>
+        </div>
+        <div class="onboarding-header-actions">
+          <select id="onboarding-paper-select" class="paper-select hidden" aria-label="Select paper for self-check">
+            <option value="P1">Paper 1 (P1)</option>
+            <option value="P3">Paper 3 (P3)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="onboarding-topic-list" class="onboarding-topic-list"></div>
+
+      <div class="onboarding-modal-footer">
+        <div class="onboarding-footer-hint">
+          <span class="pill accent">0 = know nothing</span>
+          <span class="pill good">10 = know everything</span>
+        </div>
+        <button id="submit-onboarding-btn" class="btn-primary onboarding-submit-btn" type="button">
+          Save Ratings &amp; Start First Question →
+        </button>
+      </div>
+    </div>
   </div>
 
   <!-- Full-resolution question PNG lightbox -->

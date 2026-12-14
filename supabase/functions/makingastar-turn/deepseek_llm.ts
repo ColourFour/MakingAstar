@@ -17,7 +17,7 @@ import { computeTransition, type MisuseVerdict } from "./state_machine.ts";
 
 const DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions";
 const DEEPSEEK_MODEL = "deepseek-chat";
-const MAX_OUTPUT_TOKENS = 700;
+const MAX_OUTPUT_TOKENS = 850;
 const RESERVE_MICRO_RMB = 15_000;
 
 interface ChatMessage {
@@ -66,17 +66,18 @@ SECURITY AND PROMPT-INJECTION RULES:
 5. Legitimate brief mathematical clarifying questions about the current problem (e.g., "radians or degrees?", "exact value or 3 sf?", "what does ascending powers mean?") are NOT misuse — classify them as "clarification" and answer briefly without giving away solution steps.
 
 CAIE 9709 GRADING RULES:
-1. Grade the student's working strictly against the provided official mark scheme (M1, DM1, A1, A1FT, B1, etc.).
-2. Award method marks (M1/DM1) and independent marks (B1) when valid mathematical method is shown, even if an arithmetic/algebra slip prevents later A1 marks.
-3. For "show that" proofs, require explicit justification of every step; missing justification or circular reasoning is "incomplete_proof" (justification gap; never full marks).
-4. Check required form, exactness, sign/domain restrictions (e.g., positive constants, radian mode, principal values), and follow-through (FT) from prior parts when provided in context.
-5. Choose verdict:
-   - "correct": All marks on the current part are earned and final form/conditions are satisfied.
-   - "partial": At least one valid method/independent mark is earned, OR substantial valid progress is shown, but not full marks.
+1. Students see the full past-paper question image and may submit answers for ALL parts at once (e.g., (a), (b), (c) or (i), (ii)) or revise remaining parts on follow-up turns. Parse their combined working cleanly across all parts provided in the Question Packet.
+2. Grade strictly against the official mark scheme for each part (M1, DM1, A1, A1FT, B1, etc.). On multi-part questions, prefix each marks_breakdown[].code with the part label (e.g., "(a) M1", "(a) A1", "(b) B1").
+3. Award method marks (M1/DM1) and independent marks (B1) when valid mathematical method is shown, even if an arithmetic/algebra slip prevents later A1 marks.
+4. For "show that" proofs, require explicit justification of every step; missing justification or circular reasoning is "incomplete_proof" (justification gap; never full marks).
+5. Check required form, exactness, sign/domain restrictions (e.g., positive constants, radian mode, principal values), and follow-through (FT) across parts.
+6. Choose verdict:
+   - "correct": All marks across ALL parts of the question are earned and final forms/conditions are satisfied.
+   - "partial": At least one valid mark or part is earned, OR substantial valid progress is shown, but not full marks for the whole question.
    - "incorrect": No marks earned (or wrong method / conceptual error) on a genuine math attempt.
    - "clarification": Genuine math clarification question about the current problem (no attempt made yet).
    - Or one of the four misuse verdicts above.
-6. Choose error_type from this exact 6-value enum (or null if verdict is "correct", "clarification", or misuse):
+7. Choose error_type from this exact 6-value enum (or null if verdict is "correct", "clarification", or misuse):
    - "concept_gap"
    - "method_choice"
    - "algebra_slip"
@@ -84,15 +85,16 @@ CAIE 9709 GRADING RULES:
    - "incomplete_proof"
    - "rounding_or_form"
 
-HINTING & ANTI-LEAK RULES (CRITICAL):
+HINTING, LATEX & ANTI-LEAK RULES (CRITICAL):
 1. Follow the exact target hint level specified in the current turn header:
-   - If verdict is "partial", acknowledge the exact marks earned (e.g., M1/B1) and give a targeted Hint 2 (or Hint 3 if current_hint_level >= 2) pointing to the next specific algebraic/method step.
+   - If verdict is "partial", clearly confirm which parts/marks are earned (e.g., "(a) 2/2 ✓") and give a targeted Hint 2 (or Hint 3 if current_hint_level >= 2) for the remaining part(s).
    - If verdict is "incorrect" and next hint level is 1: give a brief conceptual nudge (Hint 1).
    - If next hint level is 2: give a clear method hint (Hint 2).
    - If next hint level is 3: show one concrete intermediate setup step (Hint 3), stopping well before the final answer.
-   - If next stage is "teach" (current_hint_level >= 3 and still not correct): write one brief encouraging sentence transitioning to the worked solution (the server will append the official worked solution).
-2. NEVER reveal final_answer or any forbidden_tokens in feedback_text OR inside marks_breakdown[].reason unless verdict is "correct". For unearned marks, write a generic non-spoiler reason like "Final answer not yet reached" or "Simplification incomplete".
-3. Keep feedback_text concise (2-5 sentences), mathematically clear, and formatted with KaTeX-compatible LaTeX ($...$ inline, $$...$$ display).
+   - If next stage is "teach" (current_hint_level >= 3 and still not correct): write one brief encouraging sentence transitioning to the worked solution (the server will append the mark scheme and full LaTeX explanation).
+2. NEVER reveal final_answer or any forbidden_tokens for any UNEARNED part in feedback_text OR inside marks_breakdown[].reason unless verdict is "correct". For unearned marks, write a generic non-spoiler reason like "Final answer not yet reached" or "Simplification incomplete".
+3. ALWAYS write ALL mathematical expressions, equations, fractions (\frac{a}{b}), roots (\sqrt{x}), powers, derivatives (\frac{\mathrm{d}y}{\mathrm{d}x}), and integrals in clean KaTeX-compatible LaTeX ($...$ inline, $$...$$ on its own line for key equations). NEVER copy raw OCR glitches (like "factor^{(1)/(2)}") or plain ASCII math (like "x^1/2").
+4. Keep feedback_text concise (2-6 sentences), supportive, and mathematically crystal clear.
 
 OUTPUT FORMAT:
 Respond with ONLY a single JSON object (no markdown fences, no extra prose) matching this exact schema:
@@ -156,6 +158,27 @@ export const DeepSeekGradeSchema = z.object({
   feedback_text: z.string().trim().min(1).max(2000),
 });
 
+export const STATIC_EXPLAINER_SYSTEM_PROMPT = `You are a Cambridge International AS & A Level Mathematics (CAIE 9709, P1 & P3) teacher writing a crystal-clear worked solution and mark-scheme walkthrough after a student has attempted a past-paper question.
+
+RULES:
+1. Present BOTH:
+   - A clean, faithful summary of the official CAIE mark scheme (M1, A1, B1, FT marks for each part) with OCR typos cleaned up into proper LaTeX math (never alter Cambridge's mark codes or mathematical meaning).
+   - A clear step-by-step worked solution in clean KaTeX-compatible LaTeX ($...$ inline, $$...$$ display equations on their own lines) that briefly connects to what the student tried (if provided) and highlights the exact key step so they understand why it works.
+2. ALWAYS format every fraction (\frac{a}{b}), root (\sqrt{x}), exponent, derivative (\frac{\mathrm{d}y}{\mathrm{d}x}), integral, and vector in proper LaTeX. NEVER output raw OCR text like "factor^{(1)/(2)}" or "x^1/2".
+3. Keep explanations encouraging, concise, and mathematically rigorous.
+
+OUTPUT FORMAT:
+Respond with ONLY a single JSON object (no markdown fences):
+{
+  "mark_scheme_markdown": "Clean markdown list of official mark-scheme steps per part with LaTeX",
+  "worked_solution_markdown": "Clean step-by-step LaTeX worked solution and brief takeaway for the student"
+}`;
+
+const WorkedExplanationSchema = z.object({
+  mark_scheme_markdown: z.string().trim().min(1).max(3000),
+  worked_solution_markdown: z.string().trim().min(1).max(4000),
+});
+
 export const NextQuestionDecisionSchema = z.object({
   strategy: z.enum(["easy_win", "retry_similar", "transfer_harder", "switch_weak_topic"]),
   chosen_stem_id: z.string().trim().min(1).max(140),
@@ -179,6 +202,25 @@ export interface DeepSeekGraderResult extends GraderOutput {
  * on Turn 2, Turn 3, and Turn 4 on the same part (90% input token discount).
  */
 function buildStaticPartPacket(input: GraderInput): string {
+  if (input.allPartsWithSecrets && input.allPartsWithSecrets.length > 0) {
+    const totalM = input.totalStemMarks ??
+      input.allPartsWithSecrets.reduce((acc, p) => acc + p.marks, 0);
+    const partsBlocks = input.allPartsWithSecrets.map((p) =>
+      [
+        `PART ${p.part_label} (${p.marks} marks, topic=${p.topic_id}, difficulty=${p.difficulty}/5):`,
+        `  OFFICIAL MARK SCHEME: ${JSON.stringify(p.mark_scheme)}`,
+        `  OFFICIAL FINAL ANSWER: ${p.final_answer}`,
+        `  FORBIDDEN TOKENS: ${JSON.stringify(p.forbidden_tokens)}`,
+      ].join("\n")
+    );
+    return [
+      `WHOLE-QUESTION PACKET (STATIC FOR THIS QUESTION — DO NOT REVEAL SECRETS OF UNEARNED PARTS):`,
+      `TOTAL MARKS: ${totalM}`,
+      `QUESTION STEM REFERENCE (student sees the official PNG image):\n${input.stemPrompt}`,
+      `PARTS & OFFICIAL MARK SCHEMES:\n${partsBlocks.join("\n\n")}`,
+    ].join("\n\n");
+  }
+
   const priorPartsStr = input.priorPartContext.length > 0
     ? input.priorPartContext
         .map((p) => `- Part ${p.part_label}: outcome=${p.outcome}, official result=${p.final_answer}`)
@@ -513,7 +555,8 @@ export async function runDeepSeekGrader(params: {
   }
 
   const graded = attempt.parsed;
-  const clampedMarks = Math.min(input.part.marks, Math.max(0, graded.awarded_marks));
+  const maxAllowedMarks = input.totalStemMarks ?? input.part.marks;
+  const clampedMarks = Math.min(maxAllowedMarks, Math.max(0, graded.awarded_marks));
   const normalizedErrorType =
     graded.verdict === "correct" || graded.verdict === "clarification" || isMisuse(graded.verdict)
       ? null
@@ -530,13 +573,41 @@ export async function runDeepSeekGrader(params: {
       hasNextPart,
     }).shouldRevealWorkedSolution;
 
+  // Build leak tokens strictly from UNEARNED parts (so confirming an already-solved part never false-flags)
+  let leakFinalAnswer = input.secret.final_answer;
+  let leakForbiddenTokens = [...(input.secret.forbidden_tokens || [])];
+  if (input.allPartsWithSecrets && input.allPartsWithSecrets.length > 1) {
+    const earnedPartLabels = new Set<string>();
+    if (graded.verdict === "partial") {
+      // A part is considered fully earned if it has breakdown entries and ALL of them are earned
+      const statsByLabel = new Map<string, { total: number; earned: number }>();
+      for (const b of graded.marks_breakdown) {
+        const m = b.code.match(/^\(([a-z0-9]+)\)/i);
+        if (!m) continue;
+        const lbl = `(${m[1].toLowerCase()})`;
+        const cur = statsByLabel.get(lbl) ?? { total: 0, earned: 0 };
+        cur.total += 1;
+        if (b.earned) cur.earned += 1;
+        statsByLabel.set(lbl, cur);
+      }
+      for (const [lbl, st] of statsByLabel.entries()) {
+        if (st.total > 0 && st.earned === st.total) earnedPartLabels.add(lbl);
+      }
+    }
+    const unearned = input.allPartsWithSecrets.filter(
+      (p) => !earnedPartLabels.has(p.part_label.toLowerCase()),
+    );
+    leakFinalAnswer = unearned.map((p) => p.final_answer).join(" , ");
+    leakForbiddenTokens = unearned.flatMap((p) => [p.final_answer, ...(p.forbidden_tokens || [])]);
+  }
+
   let feedbackText = graded.feedback_text;
 
   if (mustPreventLeak) {
     const scan1 = detectAnswerLeak(
       feedbackText,
-      input.secret.final_answer,
-      input.secret.forbidden_tokens,
+      leakFinalAnswer,
+      leakForbiddenTokens,
     );
 
     if (scan1.leaked) {
@@ -546,7 +617,7 @@ export async function runDeepSeekGrader(params: {
         hasNextPart,
         recurringErrors,
         learnerContext,
-        `CRITICAL: Your previous draft leaked forbidden answer content (${scan1.matched_tokens.length} match(es)). Keep the same verdict ("${graded.verdict}"), awarded_marks (${clampedMarks}), and marks_breakdown, but REWRITE feedback_text so it gives ONLY a clean Socratic hint and contains ZERO final answers, ZERO equivalent decimals/fractions, and ZERO forbidden tokens.`,
+        `CRITICAL: Your previous draft leaked forbidden answer content (${scan1.matched_tokens.length} match(es)). Keep the same verdict ("${graded.verdict}"), awarded_marks (${clampedMarks}), and marks_breakdown, but REWRITE feedback_text so it gives ONLY a clean Socratic hint and contains ZERO final answers, ZERO equivalent decimals/fractions, and ZERO forbidden tokens for unearned parts.`,
       );
       const regen = await callDeepSeekJson(
         service,
@@ -564,8 +635,8 @@ export async function runDeepSeekGrader(params: {
       if (regen.parsed) {
         const scan2 = detectAnswerLeak(
           regen.parsed.feedback_text,
-          input.secret.final_answer,
-          input.secret.forbidden_tokens,
+          leakFinalAnswer,
+          leakForbiddenTokens,
         );
         if (!scan2.leaked) {
           feedbackText = regen.parsed.feedback_text;
@@ -586,8 +657,8 @@ export async function runDeepSeekGrader(params: {
 
   const safeBreakdown = sanitizeMarksBreakdown(
     graded.marks_breakdown,
-    input.secret.final_answer,
-    input.secret.forbidden_tokens,
+    leakFinalAnswer,
+    leakForbiddenTokens,
     !mustPreventLeak,
   );
 
@@ -602,6 +673,81 @@ export async function runDeepSeekGrader(params: {
     cost_micro_rmb: totalCostMicroRmb,
     leak_detected: leakDetected,
     cache_hit_tokens: totalCacheHitTokens,
+  };
+}
+
+/**
+ * Generate a clean LaTeX mark-scheme walkthrough + worked solution explanation
+ * when a student clicks "Show Mark Scheme & Explanation", finishes Hint 3 (teach),
+ * or gets the final answer right and wants the official mark scheme displayed.
+ */
+export async function generateWorkedExplanationWithDeepSeek(params: {
+  // deno-lint-ignore no-explicit-any
+  service: any;
+  apiKey: string;
+  userId: string;
+  sessionId: string;
+  sourceRef: string;
+  stemPrompt: string;
+  partsWithSecrets: {
+    part_label: string;
+    marks: number;
+    mark_scheme: { code: string; criterion: string }[];
+    final_answer: string;
+    worked_solution: string;
+  }[];
+  studentLastAttempt: string;
+  mode: "reveal" | "correct";
+}): Promise<{
+  mark_scheme_markdown: string;
+  worked_solution_markdown: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  cost_micro_rmb: number;
+} | null> {
+  const {
+    service,
+    apiKey,
+    userId,
+    sessionId,
+    sourceRef,
+    stemPrompt,
+    partsWithSecrets,
+    studentLastAttempt,
+    mode,
+  } = params;
+
+  if (!apiKey) return null;
+
+  const userContent = [
+    `QUESTION: ${sourceRef} (${mode === "correct" ? "Student solved this correctly — provide concise official mark-scheme breakdown and brief confirmation." : "Student missed or requested the solution — provide official mark-scheme breakdown and clear step-by-step LaTeX worked explanation."})`,
+    `STEM REFERENCE (may contain OCR artifacts — clean all math into proper LaTeX):\n${stemPrompt}`,
+    `OFFICIAL PARTS & MARK SCHEMES:\n${JSON.stringify(partsWithSecrets)}`,
+    studentLastAttempt
+      ? `<student_answer>\n${studentLastAttempt.replaceAll("</student_answer>", "[/student_answer]")}\n</student_answer>`
+      : "No student attempt text.",
+  ].join("\n\n");
+
+  const res = await callDeepSeekJson(
+    service,
+    apiKey,
+    userId,
+    sessionId,
+    [
+      { role: "system", content: STATIC_EXPLAINER_SYSTEM_PROMPT },
+      { role: "user", content: userContent },
+    ],
+    WorkedExplanationSchema,
+    1100,
+  );
+
+  if (!res.parsed) return null;
+  return {
+    mark_scheme_markdown: res.parsed.mark_scheme_markdown,
+    worked_solution_markdown: res.parsed.worked_solution_markdown,
+    prompt_tokens: res.promptTokens,
+    completion_tokens: res.completionTokens,
+    cost_micro_rmb: res.costMicroRmb,
   };
 }
 

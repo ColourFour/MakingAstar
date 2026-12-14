@@ -18,6 +18,220 @@
     }
   );
 
+  /* ---------- CAIE 9709 Syllabus Visual Guide (for Session 1 Self-Check Overlay) ---------- */
+
+  const TOPIC_SYLLABUS_GUIDE = {
+    "1.1": {
+      desc: "Completing the square, vertex & symmetry, discriminant conditions for roots, quadratic inequalities, and simultaneous equations.",
+      formulas: "$a(x+p)^2+q, \\quad \\Delta = b^2-4ac$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="74" x2="138" y2="74" stroke="#475569" stroke-width="1"/>
+        <line x1="75" y1="10" x2="75" y2="88" stroke="#475569" stroke-width="1"/>
+        <path d="M24,18 Q75,112 126,18" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="75" y1="20" x2="75" y2="74" stroke="#f59e0b" stroke-width="1" stroke-dasharray="3 3"/>
+        <circle cx="75" cy="65" r="3.4" fill="#f59e0b"/>
+        <circle cx="49" cy="74" r="2.6" fill="#93c5fd"/>
+        <circle cx="101" cy="74" r="2.6" fill="#93c5fd"/>
+        <text x="82" y="67" fill="#fde68a" font-size="9" font-family="monospace">(h,k)</text>
+      </svg>`,
+    },
+    "1.2": {
+      desc: "Domain & range, one-one functions, composite functions, inverse functions reflected in $y=x$, and graph transformations.",
+      formulas: "$fg(x) = f(g(x)), \\quad f^{-1}(f(x))=x$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="16" y1="78" x2="136" y2="78" stroke="#475569" stroke-width="1"/>
+        <line x1="30" y1="10" x2="30" y2="86" stroke="#475569" stroke-width="1"/>
+        <line x1="22" y1="84" x2="122" y2="12" stroke="#64748b" stroke-width="1.1" stroke-dasharray="3 3"/>
+        <path d="M32,74 Q58,64 88,16" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M34,76 Q46,46 116,28" fill="none" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+        <text x="72" y="21" fill="#93c5fd" font-size="9" font-family="monospace">f</text>
+        <text x="108" y="42" fill="#6ee7b7" font-size="9" font-family="monospace">f⁻¹</text>
+        <text x="115" y="18" fill="#94a3b8" font-size="8" font-family="monospace">y=x</text>
+      </svg>`,
+    },
+    "1.3": {
+      desc: "Straight-line gradients, parallel & perpendicular lines, distance/midpoint, circle equations, and tangent/chord geometry.",
+      formulas: "$(x-a)^2+(y-b)^2=r^2, \\quad m_1 m_2 = -1$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="76" x2="138" y2="76" stroke="#475569" stroke-width="1"/>
+        <line x1="30" y1="10" x2="30" y2="86" stroke="#475569" stroke-width="1"/>
+        <circle cx="76" cy="48" r="24" fill="rgba(59,130,246,0.12)" stroke="#60a5fa" stroke-width="2"/>
+        <line x1="76" y1="48" x2="94" y2="32" stroke="#f59e0b" stroke-width="1.6"/>
+        <line x1="72" y1="12" x2="122" y2="58" stroke="#34d399" stroke-width="1.6"/>
+        <circle cx="76" cy="48" r="2.6" fill="#f59e0b"/>
+        <circle cx="94" cy="32" r="2.6" fill="#34d399"/>
+        <text x="86" y="47" fill="#fde68a" font-size="9" font-family="monospace">r</text>
+      </svg>`,
+    },
+    "1.4": {
+      desc: "Radian measure, converting degrees and radians, arc length, sector area, and shaded segment regions.",
+      formulas: "$s = r\\theta, \\quad A = \\tfrac{1}{2}r^2\\theta$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <path d="M40,74 L112,74 A72,72 0 0,0 82,15 Z" fill="rgba(59,130,246,0.18)" stroke="#60a5fa" stroke-width="2"/>
+        <path d="M58,74 A18,18 0 0,0 50,59" fill="none" stroke="#f59e0b" stroke-width="1.6"/>
+        <text x="61" y="65" fill="#fde68a" font-size="10" font-family="serif">θ</text>
+        <text x="72" y="86" fill="#cbd5e1" font-size="9" font-family="monospace">r</text>
+        <text x="108" y="42" fill="#93c5fd" font-size="9" font-family="monospace">s=rθ</text>
+      </svg>`,
+    },
+    "1.5": {
+      desc: "Graphs of $\\sin x, \\cos x, \\tan x$, exact angles, trigonometric identities, and solving equations on a given interval.",
+      formulas: "$\\sin^2\\theta + \\cos^2\\theta = 1, \\quad \\tan\\theta = \\frac{\\sin\\theta}{\\cos\\theta}$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="12" y1="48" x2="140" y2="48" stroke="#475569" stroke-width="1"/>
+        <line x1="22" y1="12" x2="22" y2="84" stroke="#475569" stroke-width="1"/>
+        <path d="M22,48 C38,14 54,14 70,48 C86,82 102,82 118,48 C126,31 132,24 138,22" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M22,22 C38,22 54,74 70,74 C86,74 102,22 118,22" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="3 2"/>
+        <text x="112" y="61" fill="#94a3b8" font-size="8" font-family="monospace">2π</text>
+      </svg>`,
+    },
+    "1.6": {
+      desc: "Binomial expansion $(a+b)^n$, arithmetic and geometric progressions, $n$th terms, sums, and sum to infinity.",
+      formulas: "$\\binom{n}{r}a^{n-r}b^r, \\quad S_\\infty = \\frac{a}{1-r}\\;(|r|<1)$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="80" x2="138" y2="80" stroke="#475569" stroke-width="1"/>
+        <rect x="24" y="20" width="16" height="60" rx="3" fill="rgba(96,165,250,0.75)"/>
+        <rect x="48" y="42" width="16" height="38" rx="3" fill="rgba(96,165,250,0.62)"/>
+        <rect x="72" y="56" width="16" height="24" rx="3" fill="rgba(96,165,250,0.5)"/>
+        <rect x="96" y="65" width="16" height="15" rx="3" fill="rgba(96,165,250,0.38)"/>
+        <rect x="120" y="71" width="14" height="9" rx="2.5" fill="rgba(96,165,250,0.28)"/>
+        <path d="M32,18 Q76,56 128,70" fill="none" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="3 2"/>
+      </svg>`,
+    },
+    "1.7": {
+      desc: "Derivatives of $x^n$, chain rule, tangents & normals, increasing/decreasing functions, stationary points, and connected rates.",
+      formulas: "$\\frac{\\mathrm{d}y}{\\mathrm{d}x} = \\frac{\\mathrm{d}y}{\\mathrm{d}u}\\cdot\\frac{\\mathrm{d}u}{\\mathrm{d}x}, \\quad \\frac{\\mathrm{d}^2y}{\\mathrm{d}x^2}$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="78" x2="138" y2="78" stroke="#475569" stroke-width="1"/>
+        <line x1="26" y1="10" x2="26" y2="86" stroke="#475569" stroke-width="1"/>
+        <path d="M28,72 C52,18 74,18 92,48 C106,72 122,52 134,24" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="40" y1="31" x2="88" y2="31" stroke="#f59e0b" stroke-width="1.6"/>
+        <circle cx="64" cy="31" r="3.2" fill="#f59e0b"/>
+        <text x="50" y="22" fill="#fde68a" font-size="8.5" font-family="monospace">dy/dx=0</text>
+      </svg>`,
+    },
+    "1.8": {
+      desc: "Indefinite & definite integration of $(ax+b)^n$, finding constants $+c$, area between curves, improper integrals, and volumes of revolution.",
+      formulas: "$\\int_a^b y\\,\\mathrm{d}x, \\quad V = \\pi\\int_a^b y^2\\,\\mathrm{d}x$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="76" x2="138" y2="76" stroke="#475569" stroke-width="1"/>
+        <line x1="24" y1="10" x2="24" y2="86" stroke="#475569" stroke-width="1"/>
+        <path d="M46,76 L46,42 Q78,12 110,38 L110,76 Z" fill="rgba(59,130,246,0.26)"/>
+        <path d="M26,58 Q78,6 134,54" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="46" y1="42" x2="46" y2="76" stroke="#93c5fd" stroke-width="1.2" stroke-dasharray="2 2"/>
+        <line x1="110" y1="38" x2="110" y2="76" stroke="#93c5fd" stroke-width="1.2" stroke-dasharray="2 2"/>
+        <text x="43" y="87" fill="#cbd5e1" font-size="8.5" font-family="monospace">a</text>
+        <text x="107" y="87" fill="#cbd5e1" font-size="8.5" font-family="monospace">b</text>
+      </svg>`,
+    },
+    "3.1": {
+      desc: "Modulus equations & inequalities $|ax+b|$, factor & remainder theorems, partial fractions, and rational binomial expansions.",
+      formulas: "$|ax+b|=|cx+d|, \\quad (1+x)^n = 1+nx+\\frac{n(n-1)}{2!}x^2+\\cdots$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="74" x2="138" y2="74" stroke="#475569" stroke-width="1"/>
+        <line x1="75" y1="10" x2="75" y2="86" stroke="#475569" stroke-width="1"/>
+        <polyline points="22,20 66,74 128,16" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+        <line x1="18" y1="42" x2="134" y2="42" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="3 2"/>
+        <circle cx="40" cy="42" r="2.8" fill="#f59e0b"/>
+        <circle cx="100" cy="42" r="2.8" fill="#f59e0b"/>
+      </svg>`,
+    },
+    "3.2": {
+      desc: "Laws of logarithms, solving $a^x = b$ and $\\mathrm{e}^x / \\ln x$ equations, and transforming non-linear relations into straight lines.",
+      formulas: "$y = \\mathrm{e}^x \\iff x = \\ln y, \\quad \\ln(ab) = \\ln a + \\ln b$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="68" x2="138" y2="68" stroke="#475569" stroke-width="1"/>
+        <line x1="48" y1="10" x2="48" y2="86" stroke="#475569" stroke-width="1"/>
+        <line x1="22" y1="84" x2="122" y2="12" stroke="#64748b" stroke-width="1" stroke-dasharray="3 3"/>
+        <path d="M18,65 C46,64 68,54 88,14" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <path d="M52,84 C56,58 78,42 132,34" fill="none" stroke="#34d399" stroke-width="2.1" stroke-linecap="round"/>
+        <text x="90" y="22" fill="#93c5fd" font-size="9" font-family="monospace">eˣ</text>
+        <text x="108" y="48" fill="#6ee7b7" font-size="9" font-family="monospace">ln x</text>
+      </svg>`,
+    },
+    "3.3": {
+      desc: "Reciprocal trig functions ($\\sec, \\csc, \\cot$), compound & double-angle identities, and harmonic form $R\\sin(\\theta\\pm\\alpha)$.",
+      formulas: "$a\\sin\\theta + b\\cos\\theta = R\\sin(\\theta+\\alpha), \\quad \\sec^2\\theta = 1+\\tan^2\\theta$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="12" y1="48" x2="140" y2="48" stroke="#475569" stroke-width="1"/>
+        <line x1="12" y1="20" x2="140" y2="20" stroke="#f59e0b" stroke-width="1" stroke-dasharray="3 3"/>
+        <path d="M16,32 C34,12 52,16 68,48 C84,80 102,80 120,44 C128,28 134,22 140,20" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <text x="18" y="16" fill="#fde68a" font-size="8.5" font-family="monospace">+R</text>
+      </svg>`,
+    },
+    "3.4": {
+      desc: "Differentiating $\\mathrm{e}^x, \\ln x, \\sin x, \\cos x, \\tan x$, product & quotient rules, plus implicit and parametric differentiation.",
+      formulas: "$\\frac{\\mathrm{d}y}{\\mathrm{d}x} = \\frac{\\mathrm{d}y/\\mathrm{d}t}{\\mathrm{d}x/\\mathrm{d}t}, \\quad (uv)' = u'v+uv'$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="74" x2="138" y2="74" stroke="#475569" stroke-width="1"/>
+        <line x1="34" y1="10" x2="34" y2="86" stroke="#475569" stroke-width="1"/>
+        <path d="M36,64 C66,14 114,22 114,48 C114,66 78,66 74,46 C70,26 106,18 132,32" fill="none" stroke="#60a5fa" stroke-width="2.1" stroke-linecap="round"/>
+        <line x1="56" y1="22" x2="108" y2="48" stroke="#f59e0b" stroke-width="1.5"/>
+        <circle cx="82" cy="35" r="3" fill="#f59e0b"/>
+      </svg>`,
+    },
+    "3.5": {
+      desc: "Integrating $\\mathrm{e}^{ax+b}, \\frac{1}{ax+b}$, trig identities, rational functions via partial fractions, substitution, and integration by parts.",
+      formulas: "$\\int u\\frac{\\mathrm{d}v}{\\mathrm{d}x}\\,\\mathrm{d}x = uv - \\int v\\frac{\\mathrm{d}u}{\\mathrm{d}x}\\,\\mathrm{d}x$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="76" x2="138" y2="76" stroke="#475569" stroke-width="1"/>
+        <path d="M32,76 L32,30 C58,28 84,56 122,64 L122,76 Z" fill="rgba(52,211,153,0.22)"/>
+        <path d="M22,26 C56,22 86,58 134,66" fill="none" stroke="#34d399" stroke-width="2.2" stroke-linecap="round"/>
+        <text x="64" y="64" fill="#a7f3d0" font-size="11" font-family="serif">∫ u dv</text>
+      </svg>`,
+    },
+    "3.6": {
+      desc: "Locating roots by sign change and graphical intersection, plus fixed-point iteration $x_{n+1}=F(x_n)$ and convergence checks.",
+      formulas: "$f(a)\\cdot f(b)<0, \\quad x_{n+1} = F(x_n)$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="80" x2="138" y2="80" stroke="#475569" stroke-width="1"/>
+        <line x1="22" y1="10" x2="22" y2="86" stroke="#475569" stroke-width="1"/>
+        <line x1="22" y1="80" x2="128" y2="14" stroke="#64748b" stroke-width="1.2" stroke-dasharray="3 2"/>
+        <path d="M22,56 Q72,30 132,26" fill="none" stroke="#60a5fa" stroke-width="2.1"/>
+        <polyline points="38,80 38,48 73,48 73,37 91,37" fill="none" stroke="#f59e0b" stroke-width="1.5"/>
+        <circle cx="96" cy="34" r="3" fill="#34d399"/>
+      </svg>`,
+    },
+    "3.7": {
+      desc: "3D position & direction vectors, vector equations of lines $\\mathbf{r}=\\mathbf{a}+\\lambda\\mathbf{b}$, intersections/skew lines, and scalar product angles.",
+      formulas: "$\\mathbf{r} = \\mathbf{a} + \\lambda\\mathbf{b}, \\quad \\mathbf{a}\\cdot\\mathbf{b} = |\\mathbf{a}||\\mathbf{b}|\\cos\\theta$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="48" y1="68" x2="48" y2="16" stroke="#475569" stroke-width="1"/>
+        <line x1="48" y1="68" x2="130" y2="68" stroke="#475569" stroke-width="1"/>
+        <line x1="48" y1="68" x2="20" y2="86" stroke="#475569" stroke-width="1"/>
+        <line x1="48" y1="68" x2="112" y2="28" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <line x1="48" y1="68" x2="118" y2="56" stroke="#34d399" stroke-width="2" stroke-linecap="round"/>
+        <path d="M74,52 A28,28 0 0,1 78,63" fill="none" stroke="#f59e0b" stroke-width="1.5"/>
+        <text x="82" y="57" fill="#fde68a" font-size="9.5" font-family="serif">θ</text>
+      </svg>`,
+    },
+    "3.8": {
+      desc: "Forming first-order differential equations from rates of change, separating variables, and finding general or particular solutions.",
+      formulas: "$\\frac{\\mathrm{d}y}{\\mathrm{d}x} = f(x)g(y) \\implies \\int \\frac{\\mathrm{d}y}{g(y)} = \\int f(x)\\,\\mathrm{d}x$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <g stroke="#475569" stroke-width="1.1" stroke-linecap="round">
+          <line x1="24" y1="74" x2="34" y2="66"/><line x1="54" y1="66" x2="64" y2="54"/><line x1="84" y1="48" x2="96" y2="38"/><line x1="114" y1="34" x2="128" y2="28"/>
+          <line x1="24" y1="46" x2="34" y2="38"/><line x1="54" y1="36" x2="64" y2="26"/><line x1="84" y1="24" x2="96" y2="18"/><line x1="114" y1="64" x2="128" y2="58"/>
+        </g>
+        <path d="M20,76 C52,66 78,36 134,22" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round"/>
+        <circle cx="72" cy="48" r="3" fill="#f59e0b"/>
+      </svg>`,
+    },
+    "3.9": {
+      desc: "Complex arithmetic, conjugate roots, Argand diagrams, modulus-argument & exponential form $r\\mathrm{e}^{\\mathrm{i}\\theta}$, and loci.",
+      formulas: "$z = x+\\mathrm{i}y = r\\mathrm{e}^{\\mathrm{i}\\theta}, \\quad |z - a| = r$",
+      svg: `<svg viewBox="0 0 150 96" aria-hidden="true">
+        <line x1="14" y1="54" x2="138" y2="54" stroke="#475569" stroke-width="1"/>
+        <line x1="58" y1="10" x2="58" y2="88" stroke="#475569" stroke-width="1"/>
+        <circle cx="96" cy="42" r="20" fill="rgba(59,130,246,0.14)" stroke="#60a5fa" stroke-width="1.8" stroke-dasharray="3 2"/>
+        <line x1="58" y1="54" x2="96" y2="42" stroke="#f59e0b" stroke-width="2" stroke-linecap="round"/>
+        <circle cx="96" cy="42" r="3" fill="#f59e0b"/>
+        <text x="122" y="64" fill="#94a3b8" font-size="8" font-family="monospace">Re</text>
+        <text x="40" y="18" fill="#94a3b8" font-size="8" font-family="monospace">Im</text>
+      </svg>`,
+    },
+  };
+
   const state = {
     authUser: null,
     profile: null,
@@ -30,6 +244,8 @@
     activeParts: [],
     onboardingRatings: {},
     sending: false,
+    pendingRequest: null, // { kind: "send"|"reveal"|"next"|"start"|"end", studentMessage?: string, stepIdx: number }
+    pendingTicker: null,
     cooldownTimer: null,
   };
 
@@ -64,18 +280,27 @@
     charCount: document.getElementById("char-count"),
     sendBtn: document.getElementById("send-btn"),
     mathToggleBtn: document.getElementById("math-toggle-btn"),
+    partTemplateBtn: document.getElementById("part-template-btn"),
     mathDrawer: document.getElementById("math-drawer"),
+    mathCloseBtn: document.getElementById("math-close-btn"),
     mathField: document.getElementById("math-field"),
     mathClearBtn: document.getElementById("math-clear-btn"),
     mathInsertBtn: document.getElementById("math-insert-btn"),
     katexPreview: document.getElementById("katex-preview"),
     katexPreviewBody: document.getElementById("katex-preview-body"),
 
+    onboardingOverlay: document.getElementById("onboarding-overlay"),
+    onboardingTitle: document.getElementById("onboarding-modal-title"),
+    onboardingSubtitle: document.getElementById("onboarding-modal-subtitle"),
+    onboardingPaperSelect: document.getElementById("onboarding-paper-select"),
+    onboardingTopicList: document.getElementById("onboarding-topic-list"),
+    submitOnboardingBtn: document.getElementById("submit-onboarding-btn"),
+
     lightbox: document.getElementById("lightbox"),
     lightboxImg: document.getElementById("lightbox-img"),
   };
 
-  /* ---------- Utilities ---------- */
+  /* ---------- Utilities & Math Formatting ---------- */
 
   function escapeHtml(text) {
     return String(text ?? "")
@@ -103,10 +328,101 @@
     }
   }
 
+  /**
+   * Auto-prettify plain-text student math shortcuts into inline LaTeX outside
+   * existing $...$ / $$...$$ blocks. E.g.:
+   *   x^1/2 -> $\sqrt{x}$
+   *   (2x+1)^(1/2) -> $\sqrt{2x+1}$
+   *   sqrt(x+3) -> $\sqrt{x+3}$
+   *   dy/dx -> $\frac{\mathrm{d}y}{\mathrm{d}x}$
+   *   3/4 -> $\frac{3}{4}$
+   *   x^2 -> $x^{2}$
+   */
+  function autoFormatStudentMath(rawText) {
+    const src = String(rawText ?? "");
+    if (!src) return "";
+
+    // Preserve any segments already wrapped in LaTeX delimiters
+    const parts = src.split(/(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]+?\$|\\\([\s\S]*?\\\))/g);
+    return parts
+      .map((seg, idx) => {
+        if (idx % 2 === 1) return seg; // already LaTeX
+        let s = seg;
+
+        // 1. Fractional roots: (expr)^(1/2) or x^1/2 -> \sqrt{...}
+        s = s.replace(/\(([^()]+)\)\s*\^\s*\(?\s*1\s*\/\s*2\s*\)?/g, (_, inner) => `$\\sqrt{${inner.trim()}}$`);
+        s = s.replace(/\b([a-zA-Z][a-zA-Z0-9]*|\d+)\s*\^\s*\(?\s*1\s*\/\s*2\s*\)?/g, (_, base) => `$\\sqrt{${base}}$`);
+
+        // 2. Cube roots: (expr)^(1/3) or x^1/3 -> \sqrt[3]{...}
+        s = s.replace(/\(([^()]+)\)\s*\^\s*\(?\s*1\s*\/\s*3\s*\)?/g, (_, inner) => `$\\sqrt[3]{${inner.trim()}}$`);
+        s = s.replace(/\b([a-zA-Z][a-zA-Z0-9]*|\d+)\s*\^\s*\(?\s*1\s*\/\s*3\s*\)?/g, (_, base) => `$\\sqrt[3]{${base}}$`);
+
+        // 3. sqrt(...) -> \sqrt{...}
+        s = s.replace(/\bsqrt\s*\(([^()]+)\)/gi, (_, inner) => `$\\sqrt{${inner.trim()}}$`);
+
+        // 4. Derivatives: d^2y/dx^2 and dy/dx
+        s = s.replace(/\bd\^2([a-zA-Z])\s*\/\s*d([a-zA-Z])\^2\b/g, (_, y, x) => `$\\frac{\\mathrm{d}^2${y}}{\\mathrm{d}${x}^2}$`);
+        s = s.replace(/\bd([a-zA-Z])\s*\/\s*d([a-zA-Z])\b/g, (_, y, x) => `$\\frac{\\mathrm{d}${y}}{\\mathrm{d}${x}}$`);
+
+        // 5. Parenthesized & variable exponents: (x+1)^2, x^(2n-1), 48x^2
+        s = s.replace(/\(([^()$]+)\)\s*\^\s*\(([^()$]+)\)/g, (_, b, e) => `$(${b})^{${e}}$`);
+        s = s.replace(/\(([^()$]+)\)\s*\^\s*(-?\d+|[a-zA-Z])\b/g, (_, b, e) => `$(${b})^{${e}}$`);
+        s = s.replace(/\b([a-zA-Z0-9]+)\s*\^\s*\(([^()$]+)\)/g, (_, b, e) => `$${b}^{${e}}$`);
+        s = s.replace(/(?<![a-zA-Z])([a-zA-Z])\s*\^\s*(-?\d+|[a-zA-Z])\b/g, (_, b, e) => `$${b}^{${e}}$`);
+
+        // 6. Simple numeric fractions a/b (skip 4-digit codes like 9709/15 or URLs)
+        s = s.replace(/(^|[\s=(,+:])(-?\d{1,3})\/(\d{1,3})(?=[\s),.;:!?]|$)/g, (_, lead, num, den) => `${lead}$\\frac{${num}}{${den}}$`);
+
+        // 7. Common math keywords & comparison symbols
+        s = s.replace(/\bpi\b/gi, "$\\pi$");
+        s = s.replace(/\btheta\b/gi, "$\\theta$");
+        s = s.replace(/\balpha\b/gi, "$\\alpha$");
+        s = s.replace(/\bbeta\b/gi, "$\\beta$");
+        s = s.replace(/<=/g, "$\\le$");
+        s = s.replace(/>=/g, "$\\ge$");
+        s = s.replace(/!=/g, "$\\ne$");
+        s = s.replace(/\+-/g, "$\\pm$");
+        s = s.replace(/->/g, "$\\to$");
+
+        return s;
+      })
+      .join("");
+  }
+
+  /**
+   * Protect math delimiters ($$...$$, \[...\], $...$, \(...\)) before HTML escaping
+   * and newline conversion so multi-line display equations render cleanly in KaTeX.
+   */
   function formatPlainToHtml(text) {
-    return escapeHtml(text)
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    const raw = String(text ?? "");
+    const mathTokens = [];
+    const protectedText = raw.replace(
+      /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]+?\$|\\\([\s\S]*?\\\))/g,
+      (match) => {
+        const idx = mathTokens.length;
+        mathTokens.push(match);
+        return `@@MATH_TOKEN_${idx}@@`;
+      }
+    );
+
+    let html = escapeHtml(protectedText)
+      .replace(/^---+$/gm, '<hr class="tutor-hr">')
+      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,;:!?]|$)/g, "$1<em>$2</em>")
       .replace(/\n/g, "<br>");
+
+    // Clean up extra <br> immediately around <hr>
+    html = html
+      .replace(/<br><hr class="tutor-hr"><br>/g, '<hr class="tutor-hr">')
+      .replace(/<hr class="tutor-hr"><br>/g, '<hr class="tutor-hr">')
+      .replace(/<br><hr class="tutor-hr">/g, '<hr class="tutor-hr">');
+
+    for (let i = 0; i < mathTokens.length; i++) {
+      // Escape HTML chars inside math safely so KaTeX reads original operators (<, >, &)
+      const safeMath = escapeHtml(mathTokens[i]);
+      html = html.replace(`@@MATH_TOKEN_${i}@@`, safeMath);
+    }
+    return html;
   }
 
   function formatShortDate(iso) {
@@ -142,14 +458,87 @@
       hint_1: "Hint 1 / 3",
       hint_2: "Hint 2 / 3",
       hint_3: "Hint 3 / 3",
-      teach: "Worked Solution",
+      teach: "Mark Scheme & Solution",
       summary: "Question Complete",
       completed: "Completed",
     };
     return labels[stage] || stage || "";
   }
 
-  /* ---------- Cooldown & Lock State ---------- */
+  /* ---------- Pending / Parsing Spinner State ---------- */
+
+  const PENDING_MESSAGES = {
+    send: [
+      { title: "Working received — parsing your math...", sub: "Checking all parts against the CAIE 9709 mark scheme" },
+      { title: "Evaluating method & accuracy marks...", sub: "Checking M1, A1, B1 steps and follow-through" },
+      { title: "Formatting your feedback...", sub: "Preparing clear LaTeX feedback and next steps" },
+    ],
+    reveal: [
+      { title: "Opening the official mark scheme...", sub: "Formatting CAIE marking criteria and worked steps in LaTeX" },
+      { title: "Writing step-by-step explanation...", sub: "Connecting the official method to your attempt" },
+    ],
+    next: [
+      { title: "Selecting your next question...", sub: "Choosing the best CAIE 9709 follow-up for your profile" },
+    ],
+    start: [
+      { title: "Starting your session...", sub: "Picking an approachable past-paper question to build momentum" },
+    ],
+    end: [
+      { title: "Building your session summary...", sub: "Reviewing marks earned and updated topic mastery" },
+    ],
+  };
+
+  function startPending(kind, studentMessage) {
+    stopPending();
+    state.pendingRequest = { kind, studentMessage: studentMessage || "", stepIdx: 0 };
+    renderThread();
+    scrollToBottom();
+
+    const stages = PENDING_MESSAGES[kind] || PENDING_MESSAGES.send;
+    if (stages.length > 1) {
+      state.pendingTicker = setInterval(() => {
+        if (!state.pendingRequest) return;
+        state.pendingRequest.stepIdx = Math.min(stages.length - 1, state.pendingRequest.stepIdx + 1);
+        const titleEl = document.getElementById("thinking-title");
+        const subEl = document.getElementById("thinking-sub");
+        const cur = stages[state.pendingRequest.stepIdx];
+        if (titleEl && cur) titleEl.textContent = cur.title;
+        if (subEl && cur) subEl.textContent = cur.sub;
+      }, 2800);
+    }
+  }
+
+  function stopPending() {
+    if (state.pendingTicker) {
+      clearInterval(state.pendingTicker);
+      state.pendingTicker = null;
+    }
+    state.pendingRequest = null;
+  }
+
+  function renderThinkingCardHtml(pending) {
+    const stages = PENDING_MESSAGES[pending.kind] || PENDING_MESSAGES.send;
+    const cur = stages[Math.min(pending.stepIdx, stages.length - 1)];
+    return `
+      <div class="msg-row tutor" id="thinking-row">
+        <div class="thinking-card" role="status" aria-live="polite">
+          <div class="spinner-ring-wrap" aria-hidden="true">
+            <svg class="spinner-ring-svg" viewBox="0 0 38 38">
+              <circle class="spinner-ring-track" cx="19" cy="19" r="16"></circle>
+              <circle class="spinner-ring-arc" cx="19" cy="19" r="16"></circle>
+            </svg>
+            <span class="spinner-core-mark">A*</span>
+          </div>
+          <div class="thinking-copy">
+            <div id="thinking-title" class="thinking-title">${escapeHtml(cur.title)}</div>
+            <div id="thinking-sub" class="thinking-sub">${escapeHtml(cur.sub)}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  /* ---------- Cooldown, Lock & Dynamic Placeholder State ---------- */
 
   function isCooldownActive() {
     if (!state.profile) return false;
@@ -158,13 +547,39 @@
     return new Date(state.profile.cooldown_until).getTime() > Date.now();
   }
 
+  function getActivePartLabels() {
+    return (state.activeParts || [])
+      .map((p) => (p.part_label || "").trim())
+      .filter(Boolean);
+  }
+
+  function syncComposerPlaceholder() {
+    const labels = getActivePartLabels();
+    if (labels.length > 1) {
+      const lines = labels.map((lbl, idx) =>
+        idx === 0 ? `${lbl} Write your working here...` : `${lbl} ...`
+      );
+      els.composerInput.placeholder = lines.join("\n");
+      if (els.partTemplateBtn) {
+        els.partTemplateBtn.textContent = labels.slice(0, 4).join(" ");
+        els.partTemplateBtn.classList.remove("hidden");
+      }
+    } else {
+      els.composerInput.placeholder =
+        "Write your working here... Try x^1/2, 3/4, dy/dx, or click ∑ Math.";
+      if (els.partTemplateBtn) {
+        els.partTemplateBtn.classList.add("hidden");
+      }
+    }
+  }
+
   function syncComposerLockState() {
     const locked = Boolean(state.profile?.is_locked);
     const untilMs = state.profile?.cooldown_until
       ? new Date(state.profile.cooldown_until).getTime()
       : 0;
     const remainingSec = (untilMs - Date.now()) / 1000;
-    const needsOnboarding = state.profile && !state.profile.onboarding_completed;
+    const needsOnboarding = Boolean(state.profile && !state.profile.onboarding_completed);
 
     if (locked) {
       showBanner("danger", "Account locked after repeated misuse flags. Ask your teacher to unlock it.");
@@ -194,6 +609,13 @@
 
     els.composerInput.disabled = disableInput;
     els.mathToggleBtn.disabled = disableInput;
+    if (els.partTemplateBtn) {
+      els.partTemplateBtn.disabled = disableInput;
+    }
+    if (disableInput && !els.mathDrawer.classList.contains("hidden")) {
+      setMathDrawerOpen(false);
+    }
+
     els.sendBtn.disabled =
       disableInput ||
       els.composerInput.value.trim().length === 0 ||
@@ -211,6 +633,35 @@
     state.cooldownTimer = setInterval(() => {
       if (state.profile) syncComposerLockState();
     }, 1000);
+  }
+
+  /* ---------- Math Drawer Toggle (Clean Open + Guaranteed Close) ---------- */
+
+  function setMathDrawerOpen(open) {
+    els.mathDrawer.classList.toggle("hidden", !open);
+    els.mathToggleBtn.classList.toggle("active", open);
+    els.mathToggleBtn.setAttribute("aria-expanded", String(open));
+    els.mathToggleBtn.setAttribute("aria-pressed", String(open));
+
+    if (open) {
+      if (els.mathField) {
+        els.mathField.focus();
+      }
+    } else {
+      if (els.mathField && typeof els.mathField.blur === "function") {
+        els.mathField.blur();
+      }
+      if (window.mathVirtualKeyboard && typeof window.mathVirtualKeyboard.hide === "function") {
+        try {
+          window.mathVirtualKeyboard.hide();
+        } catch (_err) {
+          // ignore if virtual keyboard not initialized
+        }
+      }
+      if (!els.composerInput.disabled) {
+        els.composerInput.focus();
+      }
+    }
   }
 
   /* ---------- Data Loading (SELECT-only RLS) ---------- */
@@ -242,27 +693,40 @@
     els.userDisplayLabel.textContent = profile.display_label || profile.username;
     els.sidebarCoursePill.textContent = profile.course === "BOTH" ? "P1/P3" : profile.course;
 
-    if (profile.course === "BOTH" || profile.role === "admin") {
-      els.paperSelect.classList.remove("hidden");
-      els.paperSelect.value = state.activePaper;
-    } else {
-      els.paperSelect.classList.add("hidden");
+    const canSwitchPaper = profile.course === "BOTH" || profile.role === "admin";
+    els.paperSelect.classList.toggle("hidden", !canSwitchPaper);
+    if (canSwitchPaper) els.paperSelect.value = state.activePaper;
+    if (els.onboardingPaperSelect) {
+      els.onboardingPaperSelect.classList.toggle("hidden", !canSwitchPaper);
+      if (canSwitchPaper) els.onboardingPaperSelect.value = state.activePaper;
     }
 
     await Promise.all([loadTopics(), loadSessions()]);
 
-    if (state.profile.onboarding_completed && state.sessions.length > 0) {
-      await selectSession(state.sessions[0].id);
+    if (state.profile.onboarding_completed) {
+      els.onboardingOverlay.classList.add("hidden");
+      if (state.sessions.length > 0) {
+        await selectSession(state.sessions[0].id);
+      } else {
+        state.activeSessionId = null;
+        state.activeTurns = [];
+        state.activeStem = null;
+        state.activeParts = [];
+        renderThread();
+      }
     } else {
       state.activeSessionId = null;
       state.activeTurns = [];
       state.activeStem = null;
       state.activeParts = [];
+      renderOnboardingOverlay();
       renderThread();
     }
 
+    syncComposerPlaceholder();
     syncComposerLockState();
     startCooldownTicker();
+    startComposerSnow();
   }
 
   async function loadTopics() {
@@ -341,6 +805,7 @@
     state.activeTurns = turnsRes.data || [];
     state.activeStem = stemRes.data || null;
     state.activeParts = partsRes.data || [];
+    syncComposerPlaceholder();
     renderThread();
     syncComposerLockState();
     scrollToBottom();
@@ -377,21 +842,37 @@
     });
   }
 
-  function renderOnboarding() {
+  function renderOnboardingOverlay() {
+    const firstName = (state.profile?.display_label || state.profile?.username || "").trim();
     els.topbarTitle.textContent = `Session 1 · ${state.activePaper} Self-Check`;
     els.stagePill.textContent = "Self-Check";
     els.stagePill.classList.remove("hidden");
 
-    const rowsHtml = state.topics
+    if (els.onboardingTitle) {
+      els.onboardingTitle.textContent = firstName
+        ? `Welcome, ${firstName} — Rate Your Confidence (${state.activePaper})`
+        : `Rate Your Confidence (${state.activePaper})`;
+    }
+    if (els.onboardingPaperSelect) {
+      els.onboardingPaperSelect.value = state.activePaper;
+    }
+
+    const cardsHtml = state.topics
       .map((topic) => {
         const current = state.onboardingRatings[topic.id] ?? 5;
+        const guide = TOPIC_SYLLABUS_GUIDE[topic.code] || {
+          desc: "CAIE 9709 syllabus topic — rate how confident you feel solving past-paper exam questions.",
+          formulas: "",
+          svg: "",
+        };
+
         const buttons = Array.from({ length: 11 }, (_, n) => {
           const sel = n === current ? "selected" : "";
           return `<button class="rating-pill ${sel}" type="button" data-topic="${escapeHtml(topic.id)}" data-val="${n}">${n}</button>`;
         }).join("");
 
         return `
-          <div class="topic-rating-row">
+          <article class="topic-rating-row">
             <div class="topic-rating-head">
               <div class="topic-rating-title">
                 <span class="topic-rating-code">${escapeHtml(topic.code)}</span>
@@ -399,31 +880,27 @@
               </div>
               <span class="topic-rating-val" id="rating-val-${escapeHtml(topic.id)}">${current} / 10</span>
             </div>
+            <div class="topic-rating-body">
+              <div class="topic-rating-info">
+                <p class="topic-syllabus-desc">${formatPlainToHtml(guide.desc)}</p>
+                ${guide.formulas ? `<div class="topic-formula-strip">${formatPlainToHtml(guide.formulas)}</div>` : ""}
+              </div>
+              ${guide.svg ? `<div class="topic-visual-box">${guide.svg}</div>` : ""}
+            </div>
             <div class="rating-scale">${buttons}</div>
             <div class="scale-legend">
               <span>0 — know nothing</span>
               <span>10 — know everything</span>
             </div>
-          </div>
+          </article>
         `;
       })
       .join("");
 
-    els.threadInner.innerHTML = `
-      <section class="onboarding-card">
-        <h2>Session 1: Rate Your Confidence (${escapeHtml(state.activePaper)})</h2>
-        <p>
-          Before your first question, rate how confident you feel in each syllabus topic from 0 to 10.
-          Your tutor uses this only as a starting point and updates your profile from your real working.
-        </p>
-        <div class="topic-rating-list">${rowsHtml}</div>
-        <button id="submit-onboarding-btn" class="btn-primary" type="button">
-          Save Ratings &amp; Start First Question
-        </button>
-      </section>
-    `;
+    els.onboardingTopicList.innerHTML = cardsHtml;
+    renderMath(els.onboardingTopicList);
 
-    els.threadInner.querySelectorAll(".rating-pill").forEach((btn) => {
+    els.onboardingTopicList.querySelectorAll(".rating-pill").forEach((btn) => {
       btn.addEventListener("click", () => {
         const topicId = btn.getAttribute("data-topic");
         const val = Number(btn.getAttribute("data-val"));
@@ -436,10 +913,7 @@
       });
     });
 
-    const submitBtn = document.getElementById("submit-onboarding-btn");
-    if (submitBtn) {
-      submitBtn.addEventListener("click", handleOnboardingSubmit);
-    }
+    els.onboardingOverlay.classList.remove("hidden");
   }
 
   function renderQuestionCard(session) {
@@ -452,6 +926,7 @@
       }
     }
 
+    const totalMarks = state.activeParts.reduce((sum, p) => sum + Number(p.marks || 0), 0);
     const partsHtml = state.activeParts
       .map((p) => {
         const outcome = priorByLabel.get(p.part_label);
@@ -459,12 +934,16 @@
           return `<span class="pill good">${escapeHtml(p.part_label)} ✓ ${p.marks}m</span>`;
         }
         if (outcome === "taught") {
-          return `<span class="pill warn">${escapeHtml(p.part_label)} Solution</span>`;
+          return `<span class="pill warn">${escapeHtml(p.part_label)} Mark Scheme</span>`;
         }
-        const isCurrent = p.id === session.current_part_id && session.stage !== "summary" && session.stage !== "completed";
-        return `<span class="pill ${isCurrent ? "accent" : ""}">${escapeHtml(p.part_label)} · ${p.marks}m</span>`;
+        return `<span class="pill accent">${escapeHtml(p.part_label)} · ${p.marks}m</span>`;
       })
       .join("");
+
+    const totalPill =
+      state.activeParts.length > 1
+        ? `<span class="pill">${totalMarks}m total</span>`
+        : "";
 
     const imgHtml = state.activeStem.question_image_url
       ? `
@@ -491,6 +970,7 @@
         `
         : "";
 
+    // PNG-only display whenever question_image_url exists (avoid OCR artifacts)
     const textFallback =
       !state.activeStem.question_image_url && state.activeStem.prompt_text
         ? `<div class="question-text-fallback">${formatPlainToHtml(state.activeStem.prompt_text)}</div>`
@@ -500,7 +980,7 @@
       <article class="question-card">
         <div class="question-meta">
           <span class="question-ref">${escapeHtml(state.activeStem.paper)} · ${escapeHtml(state.activeStem.source_ref)}</span>
-          <div class="part-pills">${partsHtml}</div>
+          <div class="part-pills">${partsHtml}${totalPill}</div>
         </div>
         ${imgHtml}
         ${diagramHtml}
@@ -516,7 +996,7 @@
     }
 
     if (!state.profile.onboarding_completed) {
-      renderOnboarding();
+      els.threadInner.innerHTML = "";
       return;
     }
 
@@ -524,6 +1004,10 @@
     if (!session) {
       els.topbarTitle.textContent = "MakingAstar";
       els.stagePill.classList.add("hidden");
+      if (state.pendingRequest) {
+        els.threadInner.innerHTML = renderThinkingCardHtml(state.pendingRequest);
+        return;
+      }
       els.threadInner.innerHTML = `
         <div class="empty-state">
           <h2>Ready for a past-paper question?</h2>
@@ -544,9 +1028,10 @@
 
     for (const turn of state.activeTurns) {
       if (turn.student_message) {
+        const formattedStudent = autoFormatStudentMath(turn.student_message);
         blocks.push(`
           <div class="msg-row student">
-            <div class="msg-bubble">${formatPlainToHtml(turn.student_message)}</div>
+            <div class="msg-bubble">${formatPlainToHtml(formattedStudent)}</div>
           </div>
         `);
       }
@@ -572,16 +1057,47 @@
       `);
     }
 
-    if (session.stage === "summary") {
-      blocks.push(`
-        <div class="next-step-bar">
-          <span class="next-step-bar-text">Ready for your next ${escapeHtml(session.paper)} question?</span>
-          <div class="next-step-actions">
-            <button id="finish-session-inline-btn" class="btn-ghost" type="button">Finish Session</button>
-            <button id="next-question-btn" class="btn-inline-primary" type="button">Next Question →</button>
+    // Optimistic student reply + spinning A* parsing indicator while request is in flight
+    if (state.pendingRequest) {
+      if (state.pendingRequest.kind === "send" && state.pendingRequest.studentMessage) {
+        const formattedPending = autoFormatStudentMath(state.pendingRequest.studentMessage);
+        blocks.push(`
+          <div class="msg-row student">
+            <div class="msg-bubble">${formatPlainToHtml(formattedPending)}</div>
           </div>
-        </div>
-      `);
+        `);
+      }
+      blocks.push(renderThinkingCardHtml(state.pendingRequest));
+    } else {
+      // Offer immediate Mark Scheme & Explanation after any missed attempt on the active question
+      const canRevealMarkScheme =
+        session.stage !== "summary" &&
+        session.stage !== "completed" &&
+        Number(session.attempts_on_part ?? 0) >= 1 &&
+        !isCooldownActive();
+
+      if (canRevealMarkScheme) {
+        blocks.push(`
+          <div class="reveal-bar">
+            <span class="reveal-bar-text">Want to check the official method right away and move on?</span>
+            <button id="reveal-solution-btn" class="btn-reveal" type="button">
+              Show Mark Scheme &amp; Explanation
+            </button>
+          </div>
+        `);
+      }
+
+      if (session.stage === "summary") {
+        blocks.push(`
+          <div class="next-step-bar">
+            <span class="next-step-bar-text">Ready for your next ${escapeHtml(session.paper)} question?</span>
+            <div class="next-step-actions">
+              <button id="finish-session-inline-btn" class="btn-ghost" type="button">Finish Session</button>
+              <button id="next-question-btn" class="btn-inline-primary" type="button">Next Question →</button>
+            </div>
+          </div>
+        `);
+      }
     }
 
     if (session.summary_markdown) {
@@ -596,6 +1112,8 @@
     els.threadInner.innerHTML = blocks.join("");
     renderMath(els.threadInner);
 
+    const revealBtn = document.getElementById("reveal-solution-btn");
+    if (revealBtn) revealBtn.addEventListener("click", handleRevealSolution);
     const nextQBtn = document.getElementById("next-question-btn");
     if (nextQBtn) nextQBtn.addEventListener("click", handleNextQuestion);
     const finInlineBtn = document.getElementById("finish-session-inline-btn");
@@ -613,7 +1131,7 @@
     els.threadScroll.scrollTop = els.threadScroll.scrollHeight;
   }
 
-  /* ---------- Edge Function Calls (Wired for Step 3+) ---------- */
+  /* ---------- Edge Function Calls ---------- */
 
   async function invokeTutorFunction(payload) {
     const { data, error } = await supabaseClient.functions.invoke(CFG.TURN_FUNCTION_NAME, {
@@ -638,9 +1156,7 @@
       }
       const msg = error.message || "";
       if (msg.includes("Failed to send a request") || msg.includes("404") || msg.includes("FunctionsFetchError")) {
-        throw new Error(
-          `Edge Function '${CFG.TURN_FUNCTION_NAME}' is unreachable.`
-        );
+        throw new Error(`Edge Function '${CFG.TURN_FUNCTION_NAME}' is unreachable.`);
       }
       throw new Error(msg || "Tutor request failed.");
     }
@@ -651,13 +1167,19 @@
     if (state.sending) return;
     state.sending = true;
     syncComposerLockState();
-    showBanner("info", "Saving self-assessment and selecting your first question...");
+    const btn = els.submitOnboardingBtn;
+    const origText = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Saving ratings & picking your first question...";
+    }
     try {
       const res = await invokeTutorFunction({
         action: "submit_onboarding",
         paper: state.activePaper,
         ratings: state.onboardingRatings,
       });
+      els.onboardingOverlay.classList.add("hidden");
       showBanner(null, "");
       await loadProfileAndData();
       if (res?.session_id) {
@@ -667,6 +1189,10 @@
       showBanner("info", err.message);
     } finally {
       state.sending = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText || "Save Ratings & Start First Question →";
+      }
       syncComposerLockState();
     }
   }
@@ -675,18 +1201,48 @@
     if (state.sending || isCooldownActive()) return;
     state.sending = true;
     syncComposerLockState();
-    showBanner("info", "Starting a new session...");
+    startPending("start");
     try {
       const res = await invokeTutorFunction({
         action: "start_session",
         paper: state.activePaper,
       });
+      stopPending();
       showBanner(null, "");
       await loadSessions();
       if (res?.session_id) {
         await selectSession(res.session_id);
       }
     } catch (err) {
+      stopPending();
+      renderThread();
+      showBanner("info", err.message);
+    } finally {
+      state.sending = false;
+      syncComposerLockState();
+    }
+  }
+
+  async function handleRevealSolution() {
+    if (state.sending || !state.activeSessionId || isCooldownActive()) return;
+    state.sending = true;
+    syncComposerLockState();
+    startPending("reveal");
+    try {
+      const res = await invokeTutorFunction({
+        action: "reveal_solution",
+        session_id: state.activeSessionId,
+      });
+      stopPending();
+      showBanner(null, "");
+      if (res?.profile) {
+        state.profile = { ...state.profile, ...res.profile };
+      }
+      await loadSessions();
+      await selectSession(state.activeSessionId);
+    } catch (err) {
+      stopPending();
+      renderThread();
       showBanner("info", err.message);
     } finally {
       state.sending = false;
@@ -698,16 +1254,19 @@
     if (state.sending || !state.activeSessionId || isCooldownActive()) return;
     state.sending = true;
     syncComposerLockState();
-    showBanner("info", "Selecting your next question...");
+    startPending("next");
     try {
       await invokeTutorFunction({
         action: "next_question",
         session_id: state.activeSessionId,
       });
+      stopPending();
       showBanner(null, "");
       await loadSessions();
       await selectSession(state.activeSessionId);
     } catch (err) {
+      stopPending();
+      renderThread();
       showBanner("info", err.message);
     } finally {
       state.sending = false;
@@ -719,16 +1278,19 @@
     if (state.sending || !state.activeSessionId) return;
     state.sending = true;
     syncComposerLockState();
-    showBanner("info", "Building session summary...");
+    startPending("end");
     try {
       await invokeTutorFunction({
         action: "end_session",
         session_id: state.activeSessionId,
       });
+      stopPending();
       showBanner(null, "");
       await loadSessions();
       await selectSession(state.activeSessionId);
     } catch (err) {
+      stopPending();
+      renderThread();
       showBanner("info", err.message);
     } finally {
       state.sending = false;
@@ -743,22 +1305,33 @@
       return;
     }
 
+    if (!els.mathDrawer.classList.contains("hidden")) {
+      setMathDrawerOpen(false);
+    }
+
     state.sending = true;
-    syncComposerLockState();
+    els.composerInput.value = "";
+    updateComposerMetrics();
+    startPending("send", text);
+
     try {
       const res = await invokeTutorFunction({
         action: "send_turn",
         session_id: state.activeSessionId,
         message: text,
       });
-      els.composerInput.value = "";
-      updateComposerMetrics();
+      stopPending();
       if (res?.profile) {
         state.profile = { ...state.profile, ...res.profile };
       }
       await loadSessions();
       await selectSession(state.activeSessionId);
     } catch (err) {
+      stopPending();
+      // Restore student text if the request failed so they never lose their working
+      els.composerInput.value = text;
+      updateComposerMetrics();
+      renderThread();
       showBanner("info", err.message);
     } finally {
       state.sending = false;
@@ -766,7 +1339,7 @@
     }
   }
 
-  /* ---------- Composer, MathLive, & KaTeX Preview ---------- */
+  /* ---------- Composer, MathLive, & Smart KaTeX Preview ---------- */
 
   function updateComposerMetrics() {
     const val = els.composerInput.value;
@@ -776,12 +1349,17 @@
 
     // Auto-grow textarea
     els.composerInput.style.height = "auto";
-    els.composerInput.style.height = `${Math.min(180, Math.max(44, els.composerInput.scrollHeight))}px`;
+    els.composerInput.style.height = `${Math.min(200, Math.max(48, els.composerInput.scrollHeight))}px`;
 
-    // Live KaTeX preview when input contains $ or \(
-    if (val.includes("$") || val.includes("\\(") || val.includes("\\[")) {
+    // Live KaTeX preview for both explicit LaTeX AND smart plain-text shortcuts (like x^1/2 -> \sqrt{x})
+    const autoFormatted = autoFormatStudentMath(val);
+    const hasMath =
+      val.trim().length > 0 &&
+      (autoFormatted !== val || val.includes("$") || val.includes("\\(") || val.includes("\\["));
+
+    if (hasMath) {
       els.katexPreview.classList.remove("hidden");
-      els.katexPreviewBody.innerHTML = formatPlainToHtml(val);
+      els.katexPreviewBody.innerHTML = formatPlainToHtml(autoFormatted);
       renderMath(els.katexPreviewBody);
     } else {
       els.katexPreview.classList.add("hidden");
@@ -804,6 +1382,25 @@
     const nextPos = start + inserted.length;
     el.focus();
     el.setSelectionRange(nextPos, nextPos);
+    updateComposerMetrics();
+  }
+
+  function insertPartTemplate() {
+    const labels = getActivePartLabels();
+    if (labels.length < 2) return;
+    const template = labels.map((l) => `${l} `).join("\n");
+    const el = els.composerInput;
+    if (!el.value.trim()) {
+      el.value = template;
+      const firstLineEnd = `${labels[0]} `.length;
+      el.focus();
+      el.setSelectionRange(firstLineEnd, firstLineEnd);
+    } else {
+      const prefix = el.value.endsWith("\n") ? "" : "\n";
+      el.value = el.value + prefix + template;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
     updateComposerMetrics();
   }
 
@@ -868,7 +1465,7 @@
     const count = Math.min(155, Math.max(85, Math.round((window.innerWidth * window.innerHeight) / 10000)));
     const flakes = [];
     for (let i = 0; i < count; i++) {
-      const layer = i % 9 === 0 ? 2 : i % 3 === 0 ? 1 : 0; // 0=far crisp, 1=mid soft, 2=near bokeh
+      const layer = i % 9 === 0 ? 2 : i % 3 === 0 ? 1 : 0;
       const warmTint = layer === 2 && i % 18 === 0;
       flakes.push({
         x: Math.random() * snowCtrl.width,
@@ -964,12 +1561,122 @@
     }
   }
 
+  /* ---------- Antigravity-Style Composer Snowfall ---------- */
+
+  const composerSnow = {
+    rafId: null,
+    flakes: [],
+    width: 0,
+    height: 58,
+    resizeBound: false,
+  };
+
+  function resizeComposerSnowCanvas() {
+    const canvas = document.getElementById("composer-snow-canvas");
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(240, Math.round(rect.width || window.innerWidth * 0.8));
+    const h = 58;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    composerSnow.width = w;
+    composerSnow.height = h;
+  }
+
+  function initComposerFlakes() {
+    const count = Math.min(72, Math.max(34, Math.round(composerSnow.width / 18)));
+    const flakes = [];
+    for (let i = 0; i < count; i++) {
+      flakes.push({
+        x: Math.random() * composerSnow.width,
+        y: Math.random() * composerSnow.height,
+        r: 0.75 + Math.random() * 1.45,
+        vy: 0.22 + Math.random() * 0.36,
+        vx: (Math.random() - 0.5) * 0.16,
+        phase: Math.random() * Math.PI * 2,
+        freq: 0.008 + Math.random() * 0.012,
+        alpha: 0.35 + Math.random() * 0.52,
+      });
+    }
+    composerSnow.flakes = flakes;
+  }
+
+  function drawComposerSnow(ctx, advance) {
+    ctx.clearRect(0, 0, composerSnow.width, composerSnow.height);
+    for (const f of composerSnow.flakes) {
+      if (advance) {
+        f.phase += f.freq;
+        f.y += f.vy;
+        f.x += f.vx + Math.sin(f.phase) * 0.18;
+        if (f.y > composerSnow.height + 4) {
+          f.y = -3;
+          f.x = Math.random() * composerSnow.width;
+        }
+        if (f.x < -4) f.x = composerSnow.width + 4;
+        if (f.x > composerSnow.width + 4) f.x = -4;
+      }
+      ctx.fillStyle = `rgba(240, 248, 255, ${f.alpha})`;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function startComposerSnow() {
+    const canvas = document.getElementById("composer-snow-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    resizeComposerSnowCanvas();
+    initComposerFlakes();
+
+    if (!composerSnow.resizeBound) {
+      composerSnow.resizeBound = true;
+      window.addEventListener("resize", () => {
+        if (els.appShell.classList.contains("hidden")) return;
+        resizeComposerSnowCanvas();
+        initComposerFlakes();
+      });
+    }
+
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      drawComposerSnow(ctx, false);
+      return;
+    }
+
+    if (composerSnow.rafId) return;
+    const tick = () => {
+      if (els.appShell.classList.contains("hidden")) {
+        composerSnow.rafId = null;
+        return;
+      }
+      drawComposerSnow(ctx, true);
+      composerSnow.rafId = window.requestAnimationFrame(tick);
+    };
+    composerSnow.rafId = window.requestAnimationFrame(tick);
+  }
+
+  function stopComposerSnow() {
+    if (composerSnow.rafId) {
+      window.cancelAnimationFrame(composerSnow.rafId);
+      composerSnow.rafId = null;
+    }
+  }
+
   function showSignedOut() {
     state.authUser = null;
     state.profile = null;
     state.sessions = [];
     state.activeSessionId = null;
+    stopPending();
+    stopComposerSnow();
     if (state.cooldownTimer) clearInterval(state.cooldownTimer);
+    els.onboardingOverlay.classList.add("hidden");
     els.appShell.classList.add("hidden");
     els.authScreen.classList.remove("hidden");
     els.loginPassword.value = "";
@@ -991,16 +1698,38 @@
   els.newSessionBtn.addEventListener("click", handleNewSession);
   els.endSessionBtn.addEventListener("click", handleEndSession);
   els.composerForm.addEventListener("submit", handleSendTurn);
+  if (els.submitOnboardingBtn) {
+    els.submitOnboardingBtn.addEventListener("click", handleOnboardingSubmit);
+  }
 
   els.toggleSidebarBtn.addEventListener("click", () => {
     els.appShell.classList.toggle("sidebar-collapsed");
+    // Re-fit composer snowfall width after sidebar transition
+    setTimeout(() => {
+      if (!els.appShell.classList.contains("hidden")) {
+        resizeComposerSnowCanvas();
+      }
+    }, 220);
   });
 
-  els.paperSelect.addEventListener("change", async () => {
-    state.activePaper = els.paperSelect.value;
+  async function handlePaperChange(nextPaper) {
+    state.activePaper = nextPaper === "P3" ? "P3" : "P1";
+    els.paperSelect.value = state.activePaper;
+    if (els.onboardingPaperSelect) els.onboardingPaperSelect.value = state.activePaper;
     await loadTopics();
-    renderThread();
-  });
+    if (state.profile && !state.profile.onboarding_completed) {
+      renderOnboardingOverlay();
+    } else {
+      renderThread();
+    }
+  }
+
+  els.paperSelect.addEventListener("change", () => handlePaperChange(els.paperSelect.value));
+  if (els.onboardingPaperSelect) {
+    els.onboardingPaperSelect.addEventListener("change", () =>
+      handlePaperChange(els.onboardingPaperSelect.value)
+    );
+  }
 
   els.composerInput.addEventListener("input", updateComposerMetrics);
   els.composerInput.addEventListener("keydown", (e) => {
@@ -1013,12 +1742,19 @@
   });
 
   els.mathToggleBtn.addEventListener("click", () => {
-    const isHidden = els.mathDrawer.classList.toggle("hidden");
-    els.mathToggleBtn.classList.toggle("active", !isHidden);
-    if (!isHidden && els.mathField) {
-      els.mathField.focus();
-    }
+    const currentlyOpen = !els.mathDrawer.classList.contains("hidden");
+    setMathDrawerOpen(!currentlyOpen);
   });
+
+  if (els.mathCloseBtn) {
+    els.mathCloseBtn.addEventListener("click", () => {
+      setMathDrawerOpen(false);
+    });
+  }
+
+  if (els.partTemplateBtn) {
+    els.partTemplateBtn.addEventListener("click", insertPartTemplate);
+  }
 
   els.mathDrawer.querySelectorAll(".math-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
@@ -1050,15 +1786,18 @@
   });
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !els.lightbox.classList.contains("hidden")) {
-      els.lightbox.classList.add("hidden");
-      els.lightboxImg.src = "";
+    if (e.key === "Escape") {
+      if (!els.lightbox.classList.contains("hidden")) {
+        els.lightbox.classList.add("hidden");
+        els.lightboxImg.src = "";
+      } else if (!els.mathDrawer.classList.contains("hidden")) {
+        setMathDrawerOpen(false);
+      }
     }
   });
 
   /* ---------- Bootstrap Auth Session ---------- */
 
-  // Start gentle winter snowfall immediately on initial paint (stops automatically upon sign-in)
   if (!els.authScreen.classList.contains("hidden")) {
     startAuthSnow();
   }

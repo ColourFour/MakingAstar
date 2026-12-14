@@ -44,6 +44,19 @@ export interface RecentTurnItem {
   verdict: string;
 }
 
+export interface StemPartWithSecret {
+  part_id: string;
+  part_label: string;
+  marks: number;
+  topic_id: string;
+  difficulty: number;
+  prompt_text: string;
+  mark_scheme: MarkSchemePoint[];
+  final_answer: string;
+  worked_solution: string;
+  forbidden_tokens: string[];
+}
+
 export interface GraderInput {
   studentMessage: string;
   wrappedStudentAnswer: string;
@@ -53,6 +66,8 @@ export interface GraderInput {
   stemPrompt: string;
   part: PartInfo;
   secret: PartSecret;
+  allPartsWithSecrets?: StemPartWithSecret[];
+  totalStemMarks?: number;
   priorPartContext: PriorPartContextItem[];
   recentTurns: RecentTurnItem[];
   stateSummary: string;

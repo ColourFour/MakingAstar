@@ -17,6 +17,7 @@ import {
   type PartInfo,
   type PartSecret,
   type PriorPartContextItem,
+  type StemPartWithSecret,
   runMockGrader,
   wrapStudentAnswer,
 } from "./mock_llm.ts";
@@ -24,6 +25,7 @@ import {
   BudgetCapError,
   type CandidateStemSummary,
   chooseNextQuestionWithDeepSeek,
+  generateWorkedExplanationWithDeepSeek,
   runDeepSeekGrader,
   sanitizeMarksBreakdown,
 } from "./deepseek_llm.ts";
@@ -327,6 +329,63 @@ async function pickNextStemForStudent(
   return { stem: chosenStem, firstPart: chosenPart };
 }
 
+function formatPartLabelsList(labels: string[]): string {
+  if (labels.length === 0) return "";
+  if (labels.length === 1) return `**${labels[0]}**`;
+  if (labels.length === 2) return `**${labels[0]}** and **${labels[1]}**`;
+  return `${labels.slice(0, -1).map((l) => `**${l}**`).join(", ")}, and **${labels[labels.length - 1]}**`;
+}
+
+function buildPngOnlyOpeningReply(params: {
+  sourceRef: string;
+  parts: { part_label: string; marks: number }[];
+  reasonForStudent?: string;
+}): string {
+  const { sourceRef, parts, reasonForStudent } = params;
+  const totalMarks = parts.reduce((sum, p) => sum + Number(p.marks || 0), 0);
+  const marksPhrase = `${totalMarks} mark${totalMarks === 1 ? "" : "s"}${parts.length > 1 ? " total" : ""}`;
+  const labels = parts.map((p) => p.part_label).filter(Boolean);
+
+  const intro = reasonForStudent ? `${reasonForStudent.trim()}\n\n` : "";
+  if (parts.length > 1) {
+    return (
+      `${intro}**${sourceRef}** (${marksPhrase}).\n\n` +
+      `Enter your working for all parts below — label each part clearly (${formatPartLabelsList(labels)}).`
+    );
+  }
+  return `${intro}**${sourceRef}** (${marksPhrase}).\n\nShow your working below.`;
+}
+
+function formatFallbackMarkSchemeAndSolution(
+  partsWithSecrets: StemPartWithSecret[],
+  includeSolution: boolean,
+): { markSchemeMd: string; workedSolutionMd: string } {
+  const msLines: string[] = [];
+  const solLines: string[] = [];
+
+  for (const p of partsWithSecrets) {
+    const header = partsWithSecrets.length > 1 ? `**Part ${p.part_label}** (${p.marks} marks)` : `**Mark Scheme** (${p.marks} marks)`;
+    msLines.push(header);
+    const items = Array.isArray(p.mark_scheme) ? p.mark_scheme : [];
+    if (items.length > 0) {
+      for (const item of items) {
+        msLines.push(`• **${item.code || "M1"}**: ${item.criterion || ""}`);
+      }
+    } else if (p.final_answer) {
+      msLines.push(`• Final answer: ${p.final_answer}`);
+    }
+    if (includeSolution) {
+      const solHeader = partsWithSecrets.length > 1 ? `**Part ${p.part_label}:**` : "";
+      solLines.push(solHeader ? `${solHeader}\n${p.worked_solution || p.final_answer}` : (p.worked_solution || p.final_answer));
+    }
+  }
+
+  return {
+    markSchemeMd: msLines.join("\n"),
+    workedSolutionMd: solLines.join("\n\n"),
+  };
+}
+
 // deno-lint-ignore no-explicit-any
 async function createNewSessionWithOpeningTurn(
   // deno-lint-ignore no-explicit-any
@@ -341,21 +400,32 @@ async function createNewSessionWithOpeningTurn(
   });
   await recordTutorSeenStem(service, profile.id, stem.id);
 
-  const { data: lastSession } = await service
-    .from("sessions")
-    .select("session_number")
-    .eq("user_id", profile.id)
-    .order("session_number", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+  const [{ data: lastSession }, { data: topicRow }, { data: stemPartsData }] = await Promise.all([
+    service
+      .from("sessions")
+      .select("session_number")
+      .eq("user_id", profile.id)
+      .order("session_number", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    service
+      .from("topics")
+      .select("name")
+      .eq("id", firstPart.topic_id)
+      .maybeSingle(),
+    service
+      .from("question_parts")
+      .select("part_label, part_order, marks")
+      .eq("stem_id", stem.id)
+      .order("part_order", { ascending: true }),
+  ]);
 
   const nextNum = (lastSession?.session_number ?? 0) + 1;
-
-  const { data: topicRow } = await service
-    .from("topics")
-    .select("name")
-    .eq("id", firstPart.topic_id)
-    .maybeSingle();
+  const stemParts = (stemPartsData || []).length > 0
+    ? (stemPartsData as { part_label: string; marks: number }[])
+    : [{ part_label: firstPart.part_label, marks: firstPart.marks }];
+  const totalStemMarks =
+    stemParts.reduce((sum, p) => sum + Number(p.marks || 0), 0) || stem.total_marks || firstPart.marks;
 
   const title = `${stem.source_ref}${topicRow?.name ? ` · ${topicRow.name}` : ""}`;
 
@@ -373,17 +443,17 @@ async function createNewSessionWithOpeningTurn(
       hint_level: 0,
       attempts_on_part: 0,
       prior_part_context: [],
-      state_summary: `Paper ${paper}, Stem ${stem.source_ref}, starting part ${firstPart.part_label}.`,
+      state_summary: `Paper ${paper}, Stem ${stem.source_ref} (${totalStemMarks} marks, ${stemParts.length} part${stemParts.length === 1 ? "" : "s"}).`,
     })
     .select("*")
     .single();
 
   if (sessErr) throw new Error(`Failed to create session: ${sessErr.message}`);
 
-  const openingReply =
-    `Let's start with **${stem.source_ref}**, part **${firstPart.part_label}** (${firstPart.marks} marks).\n\n` +
-    `${firstPart.prompt_text}\n\n` +
-    `Show your working for part ${firstPart.part_label} below.`;
+  const openingReply = buildPngOnlyOpeningReply({
+    sourceRef: stem.source_ref,
+    parts: stemParts,
+  });
 
   const { error: turnErr } = await service.from("turns").insert({
     session_id: session.id,
@@ -397,7 +467,7 @@ async function createNewSessionWithOpeningTurn(
     tutor_reply: openingReply,
     verdict: "system",
     awarded_marks: 0,
-    max_marks: firstPart.marks,
+    max_marks: totalStemMarks,
     marks_breakdown: [],
     hint_level_given: 0,
     is_flagged: false,
@@ -773,8 +843,8 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      // 3. Load current stem, parts, secrets (service_role only), last 4 turns on THIS part (for prefix caching), and top 2 recurring errors
-      const [stemRes, partsRes, secretRes, recentTurnsRes] = await Promise.all([
+      // 3. Load current stem, ALL parts & secrets (whole-question grading), last 4 turns on this stem, and learner context
+      const [stemRes, partsRes, recentTurnsRes] = await Promise.all([
         service.from("question_stems").select("*").eq("id", session.current_stem_id).single(),
         service
           .from("question_parts")
@@ -782,32 +852,57 @@ Deno.serve(async (req: Request) => {
           .eq("stem_id", session.current_stem_id)
           .order("part_order", { ascending: true }),
         service
-          .from("question_part_secrets")
-          .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens")
-          .eq("part_id", session.current_part_id)
-          .single(),
-        service
           .from("turns")
           .select("student_message, tutor_reply, verdict")
           .eq("session_id", session.id)
-          .eq("part_id", session.current_part_id)
+          .eq("stem_id", session.current_stem_id)
           .neq("verdict", "system")
           .order("turn_index", { ascending: false })
           .limit(4),
       ]);
 
-      if (stemRes.error || !stemRes.data || secretRes.error || !secretRes.data) {
+      const parts = (partsRes.data || []) as PartInfo[];
+      if (stemRes.error || !stemRes.data || parts.length === 0) {
         return jsonResponse({ error: "Question data unavailable for this session" }, 500);
       }
 
-      const parts = (partsRes.data || []) as PartInfo[];
-      const currentPartIdx = parts.findIndex((p) => p.id === session.current_part_id);
-      if (currentPartIdx === -1) {
-        return jsonResponse({ error: "Active question part missing" }, 500);
+      const { data: allSecretsData, error: allSecretsErr } = await service
+        .from("question_part_secrets")
+        .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens")
+        .in("part_id", parts.map((p) => p.id));
+
+      if (allSecretsErr || !allSecretsData || allSecretsData.length === 0) {
+        return jsonResponse({ error: "Question mark scheme unavailable for this session" }, 500);
       }
-      const currentPart = parts[currentPartIdx];
-      const nextPart = parts[currentPartIdx + 1] ?? null;
-      const secret = secretRes.data as PartSecret;
+
+      const secretByPartId = new Map<string, PartSecret>();
+      for (const s of allSecretsData as PartSecret[]) {
+        secretByPartId.set(s.part_id, s);
+      }
+
+      const currentPart = parts.find((p) => p.id === session.current_part_id) ?? parts[0];
+      const primarySecret = secretByPartId.get(currentPart.id) ?? (allSecretsData[0] as PartSecret);
+      const allPartsWithSecrets: StemPartWithSecret[] = parts.map((p) => {
+        const s = secretByPartId.get(p.id);
+        return {
+          part_id: p.id,
+          part_label: p.part_label,
+          topic_id: p.topic_id,
+          difficulty: p.difficulty,
+          marks: p.marks,
+          prompt_text: p.prompt_text,
+          mark_scheme: Array.isArray(s?.mark_scheme) ? s!.mark_scheme : [],
+          final_answer: s?.final_answer ?? "",
+          worked_solution: s?.worked_solution ?? "",
+          forbidden_tokens: Array.isArray(s?.forbidden_tokens) ? s!.forbidden_tokens : [],
+        };
+      });
+      const totalStemMarks =
+        allPartsWithSecrets.reduce((sum, p) => sum + Number(p.marks || 0), 0) || currentPart.marks;
+      const allForbiddenTokens = allPartsWithSecrets.flatMap((p) => [
+        ...(p.final_answer ? [p.final_answer] : []),
+        ...p.forbidden_tokens,
+      ]);
       const recentTurns = (recentTurnsRes.data || []).reverse();
 
       const [topErrRes, topicMastRes] = await Promise.all([
@@ -835,6 +930,7 @@ Deno.serve(async (req: Request) => {
         : [];
 
       // 4. Invoke DeepSeek (`deepseek-chat`) when DEEPSEEK_API_KEY is configured, else mock grader
+      // Students submit the whole question at once, so hasNextPart is false.
       const graderInput = {
         studentMessage: rawMessage,
         wrappedStudentAnswer: wrapStudentAnswer(rawMessage),
@@ -843,7 +939,9 @@ Deno.serve(async (req: Request) => {
         attemptsOnPart: session.attempts_on_part,
         stemPrompt: stemRes.data.prompt_text,
         part: currentPart,
-        secret,
+        secret: primarySecret,
+        allPartsWithSecrets,
+        totalStemMarks,
         priorPartContext: Array.isArray(session.prior_part_context) ? session.prior_part_context : [],
         recentTurns,
         stateSummary: session.state_summary || "",
@@ -861,7 +959,7 @@ Deno.serve(async (req: Request) => {
             userId,
             sessionId: session.id,
             input: graderInput,
-            hasNextPart: Boolean(nextPart),
+            hasNextPart: false,
             recurringErrors,
             tutorNote: typedProfile.tutor_note || "",
             weakSubskills: activeWeakSubskills,
@@ -888,18 +986,18 @@ Deno.serve(async (req: Request) => {
             currentHintLevel: session.hint_level,
             attemptsOnPart: session.attempts_on_part,
             verdict: graded.verdict,
-            hasNextPart: Boolean(nextPart),
+            hasNextPart: false,
           }).shouldRevealWorkedSolution
         ) {
           const scan = detectAnswerLeak(
             graded.feedback_text,
-            secret.final_answer,
-            secret.forbidden_tokens,
+            primarySecret.final_answer,
+            allForbiddenTokens,
           );
           if (scan.leaked) {
             leakDetected = true;
             graded.feedback_text =
-              `Focus on the key method step for part ${currentPart.part_label} and check each algebraic line carefully before simplifying.`;
+              `Focus on the key method step for this question and check each algebraic line carefully before simplifying.`;
           }
         }
       }
@@ -938,7 +1036,7 @@ Deno.serve(async (req: Request) => {
             tutor_reply: penalty.canned_reply,
             verdict: graded.verdict,
             awarded_marks: 0,
-            max_marks: currentPart.marks,
+            max_marks: totalStemMarks,
             marks_breakdown: [],
             hint_level_given: 0,
             is_flagged: true,
@@ -960,52 +1058,88 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      // 5. Compute deterministic state transition in code
+      // 5. Compute deterministic state transition in code (whole-question mode: hasNextPart = false)
       const transition = computeTransition({
         currentStage: session.stage,
         currentHintLevel: session.hint_level,
         attemptsOnPart: session.attempts_on_part,
         verdict: graded.verdict,
-        hasNextPart: Boolean(nextPart),
+        hasNextPart: false,
       });
 
       const allowAnswerInBreakdown =
         graded.verdict === "correct" || transition.shouldRevealWorkedSolution;
       const safeMarksBreakdown = sanitizeMarksBreakdown(
         graded.marks_breakdown,
-        secret.final_answer,
-        secret.forbidden_tokens,
+        primarySecret.final_answer,
+        allForbiddenTokens,
         allowAnswerInBreakdown,
       );
 
+      const clampedAwardedMarks = Math.min(totalStemMarks, Math.max(0, graded.awarded_marks));
       let tutorReply = graded.feedback_text;
+      let extraPromptTokens = 0;
+      let extraCompletionTokens = 0;
+      let extraCostMicroRmb = 0;
+
+      // Auto-attach clean LaTeX official mark scheme on correct final answer OR Hint 3 reveal
+      if (graded.verdict === "correct" || transition.shouldRevealWorkedSolution) {
+        const mode: "correct" | "reveal" = graded.verdict === "correct" ? "correct" : "reveal";
+        let markSchemeMd = "";
+        let workedSolutionMd = "";
+        if (activeMode === "deepseek") {
+          try {
+            const expl = await generateWorkedExplanationWithDeepSeek({
+              service,
+              apiKey: deepseekApiKey,
+              userId,
+              sessionId: session.id,
+              sourceRef: stemRes.data.source_ref,
+              stemPrompt: stemRes.data.prompt_text,
+              partsWithSecrets: allPartsWithSecrets,
+              studentLastAttempt: rawMessage,
+              mode,
+            });
+            if (expl) {
+              markSchemeMd = expl.mark_scheme_markdown;
+              workedSolutionMd = expl.worked_solution_markdown;
+              extraPromptTokens += expl.prompt_tokens;
+              extraCompletionTokens += expl.completion_tokens;
+              extraCostMicroRmb += expl.cost_micro_rmb;
+            }
+          } catch {
+            // Fall back cleanly so grading response still delivers official mark scheme
+          }
+        }
+        if (!markSchemeMd) {
+          const fb = formatFallbackMarkSchemeAndSolution(
+            allPartsWithSecrets,
+            transition.shouldRevealWorkedSolution,
+          );
+          markSchemeMd = fb.markSchemeMd;
+          workedSolutionMd = fb.workedSolutionMd;
+        }
+
+        tutorReply += `\n\n**Official Mark Scheme (${stemRes.data.source_ref}):**\n${markSchemeMd}`;
+        if (transition.shouldRevealWorkedSolution && workedSolutionMd) {
+          tutorReply += `\n\n**Step-by-Step Explanation:**\n${workedSolutionMd}`;
+        }
+      }
+
       const priorContext: PriorPartContextItem[] = Array.isArray(session.prior_part_context)
         ? [...session.prior_part_context]
         : [];
-
       const partOutcomeLabel = transition.shouldRevealWorkedSolution ? "taught" : graded.verdict;
 
-      if (transition.shouldRevealWorkedSolution) {
-        tutorReply += `\n\n**Worked Solution — Part ${currentPart.part_label}:**\n${secret.worked_solution}`;
-      }
-
-      if (transition.shouldAdvanceToNextPart && nextPart) {
-        priorContext.push({
-          part_label: currentPart.part_label,
-          outcome: partOutcomeLabel,
-          final_answer: secret.final_answer,
-        });
-        tutorReply +=
-          `\n\n---\n**Moving to Part ${nextPart.part_label}** (${nextPart.marks} marks)` +
-          ` — you may use part ${currentPart.part_label}'s result ($${secret.final_answer}$):\n\n` +
-          `${nextPart.prompt_text}`;
-      } else if (transition.shouldFinishStem) {
-        priorContext.push({
-          part_label: currentPart.part_label,
-          outcome: partOutcomeLabel,
-          final_answer: secret.final_answer,
-        });
-        tutorReply += `\n\n---\n**Question complete (${stemRes.data.source_ref}).** Choose **Next Question** below to continue, or **Finish Session** for your summary.`;
+      if (transition.shouldFinishStem) {
+        for (const p of allPartsWithSecrets) {
+          priorContext.push({
+            part_label: p.part_label,
+            outcome: partOutcomeLabel,
+            final_answer: p.final_answer,
+          });
+        }
+        tutorReply += `\n\n---\n**Question complete (${stemRes.data.source_ref}).** Click **Next Question** below to continue, or **Finish Session** for your summary.`;
       }
 
       // 6. Update diagnostic learner profile (tutor-writable mastery, unsupervised 0-5, & error stats)
@@ -1014,8 +1148,8 @@ Deno.serve(async (req: Request) => {
         topicId: currentPart.topic_id,
         difficulty: currentPart.difficulty,
         verdict: graded.verdict,
-        awardedMarks: graded.awarded_marks,
-        maxMarks: currentPart.marks,
+        awardedMarks: clampedAwardedMarks,
+        maxMarks: totalStemMarks,
         attemptsBeforeTurn: session.attempts_on_part,
         hintLevelBeforeTurn: session.hint_level,
         hintLevelGiven: transition.hintLevelGiven,
@@ -1023,10 +1157,6 @@ Deno.serve(async (req: Request) => {
         isTransferStem: Boolean(session.is_transfer),
         errorType: graded.error_type,
       });
-
-      const nextPartId = transition.shouldAdvanceToNextPart && nextPart
-        ? nextPart.id
-        : session.current_part_id;
 
       const masteryNote = masteryUpdate
         ? ` Topic mastery ${masteryUpdate.previousScore.toFixed(1)}->${masteryUpdate.newScore.toFixed(1)}.`
@@ -1036,15 +1166,11 @@ Deno.serve(async (req: Request) => {
         : "";
 
       const updatedSummary =
-        `Paper ${session.paper}, Stem ${stemRes.data.source_ref}, Part ${
-          nextPart && transition.shouldAdvanceToNextPart ? nextPart.part_label : currentPart.part_label
-        }, Stage ${transition.stageAfter}. Prior parts: ${
-          priorContext.map((p) => `${p.part_label}=${p.final_answer} (${p.outcome})`).join("; ") || "none"
-        }.${masteryNote}${errNote}`;
+        `Paper ${session.paper}, Stem ${stemRes.data.source_ref} (${totalStemMarks} marks), Stage ${transition.stageAfter}.${masteryNote}${errNote}`;
 
       const sessionPatch: Record<string, unknown> = {
         stage: transition.stageAfter,
-        current_part_id: nextPartId,
+        current_part_id: currentPart.id,
         hint_level: transition.nextHintLevel,
         attempts_on_part: transition.nextAttemptsOnPart,
         prior_part_context: priorContext,
@@ -1075,16 +1201,16 @@ Deno.serve(async (req: Request) => {
           student_message: rawMessage,
           tutor_reply: tutorReply,
           verdict: graded.verdict,
-          awarded_marks: graded.awarded_marks,
-          max_marks: currentPart.marks,
+          awarded_marks: clampedAwardedMarks,
+          max_marks: totalStemMarks,
           marks_breakdown: safeMarksBreakdown,
           error_type: graded.error_type,
           hint_level_given: transition.hintLevelGiven,
           is_flagged: false,
           leak_detected: leakDetected,
-          prompt_tokens: graded.prompt_tokens,
-          completion_tokens: graded.completion_tokens,
-          cost_micro_rmb: graded.cost_micro_rmb,
+          prompt_tokens: graded.prompt_tokens + extraPromptTokens,
+          completion_tokens: graded.completion_tokens + extraCompletionTokens,
+          cost_micro_rmb: graded.cost_micro_rmb + extraCostMicroRmb,
         })
         .select("*")
         .single();
@@ -1108,6 +1234,226 @@ Deno.serve(async (req: Request) => {
         mastery_update: masteryUpdate,
         cache_hit_tokens: cacheHitTokens,
         profile: { ...typedProfile, effective_strike_count: effectiveStrikes },
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 3b: reveal_solution (Student opts to view mark scheme + explanation after a missed attempt)
+    // ------------------------------------------------------------------------
+    if (action === "reveal_solution") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      if (!sessionId) {
+        return jsonResponse({ error: "session_id is required" }, 400);
+      }
+
+      const { data: sessionRow, error: sessErr } = await service
+        .from("sessions")
+        .select("*")
+        .eq("id", sessionId)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      if (sessErr || !sessionRow) {
+        return jsonResponse({ error: "Session not found" }, 404);
+      }
+      const session = sessionRow as SessionRow;
+      if (session.stage === "summary" || session.stage === "completed") {
+        return jsonResponse({ error: "This question is already complete. Click Next Question to continue." }, 400);
+      }
+      if (!session.current_stem_id || !session.current_part_id) {
+        return jsonResponse({ error: "Session has no active question" }, 400);
+      }
+      if ((session.attempts_on_part ?? 0) < 1) {
+        return jsonResponse(
+          { error: "Submit a first attempt before viewing the mark scheme and explanation." },
+          400,
+        );
+      }
+
+      const [stemRes, partsRes, lastTurnRes, lastStudentTurnRes] = await Promise.all([
+        service.from("question_stems").select("*").eq("id", session.current_stem_id).single(),
+        service
+          .from("question_parts")
+          .select("id, stem_id, part_label, part_order, topic_id, prompt_text, difficulty, marks")
+          .eq("stem_id", session.current_stem_id)
+          .order("part_order", { ascending: true }),
+        service
+          .from("turns")
+          .select("turn_index")
+          .eq("session_id", session.id)
+          .order("turn_index", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+        service
+          .from("turns")
+          .select("student_message")
+          .eq("session_id", session.id)
+          .eq("stem_id", session.current_stem_id)
+          .neq("verdict", "system")
+          .order("turn_index", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      const parts = (partsRes.data || []) as PartInfo[];
+      if (stemRes.error || !stemRes.data || parts.length === 0) {
+        return jsonResponse({ error: "Question data unavailable" }, 500);
+      }
+
+      const { data: allSecretsData, error: secErr } = await service
+        .from("question_part_secrets")
+        .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens")
+        .in("part_id", parts.map((p) => p.id));
+
+      if (secErr || !allSecretsData || allSecretsData.length === 0) {
+        return jsonResponse({ error: "Mark scheme unavailable" }, 500);
+      }
+
+      const secretByPartId = new Map<string, PartSecret>();
+      for (const s of allSecretsData as PartSecret[]) secretByPartId.set(s.part_id, s);
+
+      const currentPart = parts.find((p) => p.id === session.current_part_id) ?? parts[0];
+      const allPartsWithSecrets: StemPartWithSecret[] = parts.map((p) => {
+        const s = secretByPartId.get(p.id);
+        return {
+          part_id: p.id,
+          part_label: p.part_label,
+          topic_id: p.topic_id,
+          difficulty: p.difficulty,
+          marks: p.marks,
+          prompt_text: p.prompt_text,
+          mark_scheme: Array.isArray(s?.mark_scheme) ? s!.mark_scheme : [],
+          final_answer: s?.final_answer ?? "",
+          worked_solution: s?.worked_solution ?? "",
+          forbidden_tokens: Array.isArray(s?.forbidden_tokens) ? s!.forbidden_tokens : [],
+        };
+      });
+      const totalStemMarks =
+        allPartsWithSecrets.reduce((sum, p) => sum + Number(p.marks || 0), 0) || currentPart.marks;
+      const lastStudentAttempt = String(lastStudentTurnRes.data?.student_message ?? "");
+
+      let markSchemeMd = "";
+      let workedSolutionMd = "";
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let costMicroRmb = 0;
+
+      if (activeMode === "deepseek") {
+        try {
+          const expl = await generateWorkedExplanationWithDeepSeek({
+            service,
+            apiKey: deepseekApiKey,
+            userId,
+            sessionId: session.id,
+            sourceRef: stemRes.data.source_ref,
+            stemPrompt: stemRes.data.prompt_text,
+            partsWithSecrets: allPartsWithSecrets,
+            studentLastAttempt: lastStudentAttempt,
+            mode: "reveal",
+          });
+          if (expl) {
+            markSchemeMd = expl.mark_scheme_markdown;
+            workedSolutionMd = expl.worked_solution_markdown;
+            promptTokens = expl.prompt_tokens;
+            completionTokens = expl.completion_tokens;
+            costMicroRmb = expl.cost_micro_rmb;
+          }
+        } catch (err) {
+          if (err instanceof BudgetCapError) {
+            return jsonResponse({ error: err.message, code: "BUDGET_CAP_REACHED" }, 503);
+          }
+          // Fall back to formatted official mark scheme on transient error
+        }
+      }
+
+      if (!markSchemeMd) {
+        const fb = formatFallbackMarkSchemeAndSolution(allPartsWithSecrets, true);
+        markSchemeMd = fb.markSchemeMd;
+        workedSolutionMd = fb.workedSolutionMd;
+      }
+
+      const tutorReply =
+        `**Official Mark Scheme (${stemRes.data.source_ref}):**\n${markSchemeMd}\n\n` +
+        `**Step-by-Step Explanation:**\n${workedSolutionMd}\n\n` +
+        `---\nTake a moment to review the key steps above. Click **Next Question** below whenever you're ready — your tutor will pick a confidence-building follow-up.`;
+
+      const masteryUpdate = await updateMasteryAndErrors(service, {
+        userId,
+        topicId: currentPart.topic_id,
+        difficulty: currentPart.difficulty,
+        verdict: "incorrect",
+        awardedMarks: 0,
+        maxMarks: totalStemMarks,
+        attemptsBeforeTurn: session.attempts_on_part,
+        hintLevelBeforeTurn: session.hint_level,
+        hintLevelGiven: 0,
+        revealedWorkedSolution: true,
+        isTransferStem: Boolean(session.is_transfer),
+        errorType: null,
+      });
+
+      const nextTurnIndex = (lastTurnRes.data?.turn_index ?? 0) + 1;
+      const priorContext: PriorPartContextItem[] = allPartsWithSecrets.map((p) => ({
+        part_label: p.part_label,
+        outcome: "taught",
+        final_answer: p.final_answer,
+      }));
+
+      const { data: updatedSession, error: upSessErr } = await service
+        .from("sessions")
+        .update({
+          stage: "summary",
+          hint_level: 3,
+          prior_part_context: priorContext,
+          state_summary: `Paper ${session.paper}, Stem ${stemRes.data.source_ref} — mark scheme & worked explanation reviewed; ready for next question.`,
+        })
+        .eq("id", session.id)
+        .select("*")
+        .single();
+
+      if (upSessErr) {
+        return jsonResponse({ error: `Failed to update session: ${upSessErr.message}` }, 500);
+      }
+
+      // stage_after = "teach" cues next_question to treat this stem as "taught" (triggers easy_win routing)
+      const { data: insertedTurn, error: insTurnErr } = await service
+        .from("turns")
+        .insert({
+          session_id: session.id,
+          user_id: userId,
+          turn_index: nextTurnIndex,
+          stem_id: session.current_stem_id,
+          part_id: currentPart.id,
+          stage_before: session.stage,
+          stage_after: "teach",
+          student_message: "[Requested mark scheme & explanation]",
+          tutor_reply: tutorReply,
+          verdict: "incorrect",
+          awarded_marks: 0,
+          max_marks: totalStemMarks,
+          marks_breakdown: [],
+          error_type: null,
+          hint_level_given: 0,
+          is_flagged: false,
+          leak_detected: false,
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          cost_micro_rmb: costMicroRmb,
+        })
+        .select("*")
+        .single();
+
+      if (insTurnErr) {
+        return jsonResponse({ error: `Failed to record reveal turn: ${insTurnErr.message}` }, 500);
+      }
+
+      return jsonResponse({
+        ok: true,
+        mode: activeMode,
+        turn: insertedTurn,
+        session: updatedSession,
+        mastery_update: masteryUpdate,
+        profile: typedProfile,
       });
     }
 
@@ -1459,6 +1805,20 @@ Deno.serve(async (req: Request) => {
 
       await recordTutorSeenStem(service, userId, chosenStem.id);
 
+      const { data: chosenPartsData } = await service
+        .from("question_parts")
+        .select("part_label, part_order, marks")
+        .eq("stem_id", chosenStem.id)
+        .order("part_order", { ascending: true });
+
+      const chosenStemParts = (chosenPartsData || []).length > 0
+        ? (chosenPartsData as { part_label: string; marks: number }[])
+        : [{ part_label: chosenPart.part_label, marks: chosenPart.marks }];
+      const chosenTotalMarks =
+        chosenStemParts.reduce((sum, p) => sum + Number(p.marks || 0), 0) ||
+        chosenStem.total_marks ||
+        chosenPart.marks;
+
       const isTransfer = chosenStrategy === "retry_similar" || chosenStrategy === "transfer_harder";
       const chosenTopicName = topicNameById.get(chosenPart.topic_id) ?? "";
 
@@ -1474,7 +1834,7 @@ Deno.serve(async (req: Request) => {
           hint_level: 0,
           attempts_on_part: 0,
           prior_part_context: [],
-          state_summary: `Paper ${session.paper}, Stem ${chosenStem.source_ref} (strategy=${chosenStrategy}, difficulty ${chosenPart.difficulty}/5), starting part ${chosenPart.part_label}.`,
+          state_summary: `Paper ${session.paper}, Stem ${chosenStem.source_ref} (strategy=${chosenStrategy}, difficulty ${chosenPart.difficulty}/5, ${chosenTotalMarks} marks).`,
         })
         .eq("id", session.id)
         .select("*")
@@ -1484,11 +1844,11 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: `Could not advance to next question: ${upErr.message}` }, 500);
       }
 
-      const openingReply =
-        `${reasonForStudent}\n\n` +
-        `**${chosenStem.source_ref}**, part **${chosenPart.part_label}** (${chosenPart.marks} marks).\n\n` +
-        `${chosenPart.prompt_text}\n\n` +
-        `Show your working for part ${chosenPart.part_label} below.`;
+      const openingReply = buildPngOnlyOpeningReply({
+        sourceRef: chosenStem.source_ref,
+        parts: chosenStemParts,
+        reasonForStudent,
+      });
 
       const { data: openTurn, error: openErr } = await service
         .from("turns")
@@ -1504,7 +1864,7 @@ Deno.serve(async (req: Request) => {
           tutor_reply: openingReply,
           verdict: "system",
           awarded_marks: 0,
-          max_marks: chosenPart.marks,
+          max_marks: chosenTotalMarks,
           marks_breakdown: [],
           hint_level_given: 0,
           is_flagged: false,
