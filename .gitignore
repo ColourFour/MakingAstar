@@ -8,3 +8,4 @@ node_modules/
 *.credentials.json
 *.credentials.html
 admin/.env
+admin/roster_map.local.csv

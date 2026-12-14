@@ -492,21 +492,18 @@
     await loadAllData();
   });
 
-  /* ---------- Local Roster CSV Loader (In-Memory Only) ---------- */
+  /* ---------- Local Roster CSV Loader (Local-Only, Never Uploaded) ---------- */
 
-  els.rosterFileInput.addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
+  const ROSTER_STORAGE_KEY = "makingastar_admin_local_roster_csv";
+
+  function parseRosterCsv(text) {
     const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-    if (lines.length < 2) return;
+    if (lines.length < 2) return 0;
     const headers = lines[0].split(",").map((h) => h.trim().replace(/^"|"$/g, ""));
     const userIdx = headers.indexOf("username");
     const nameIdx = headers.indexOf("student_name");
-    if (userIdx === -1 || nameIdx === -1) {
-      showNotice("CSV must contain 'username' and 'student_name' columns (from .private/roster_map.csv).");
-      return;
-    }
+    if (userIdx === -1 || nameIdx === -1) return -1;
+
     state.localNameByUsername.clear();
     for (let i = 1; i < lines.length; i++) {
       const cols = lines[i].split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
@@ -514,10 +511,57 @@
         state.localNameByUsername.set(cols[userIdx], cols[nameIdx]);
       }
     }
-    els.rosterStatus.textContent = `Local names loaded (${state.localNameByUsername.size})`;
-    els.rosterStatus.className = "pill good";
+    return state.localNameByUsername.size;
+  }
+
+  function applyRosterStatus() {
+    if (state.localNameByUsername.size > 0) {
+      els.rosterStatus.textContent = `Student names loaded (${state.localNameByUsername.size})`;
+      els.rosterStatus.className = "pill good";
+    }
+  }
+
+  async function autoLoadLocalRoster() {
+    // 1. Try local gitignored admin/roster_map.local.csv served only on 127.0.0.1
+    try {
+      const res = await fetch("./roster_map.local.csv", { cache: "no-store" });
+      if (res.ok) {
+        const text = await res.text();
+        if (parseRosterCsv(text) > 0) {
+          applyRosterStatus();
+          return;
+        }
+      }
+    } catch (_e) { /* fall back to localStorage / manual picker */ }
+
+    // 2. Fallback: previously picked CSV cached in browser localStorage on localhost
+    try {
+      const cached = window.localStorage.getItem(ROSTER_STORAGE_KEY);
+      if (cached && parseRosterCsv(cached) > 0) {
+        applyRosterStatus();
+      }
+    } catch (_e) { /* ignore storage errors */ }
+  }
+
+  els.rosterFileInput.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const count = parseRosterCsv(text);
+    if (count < 0) {
+      showNotice("CSV must contain 'username' and 'student_name' columns (from .private/roster_map.csv).");
+      return;
+    }
+    try {
+      window.localStorage.setItem(ROSTER_STORAGE_KEY, text);
+    } catch (_e) { /* ignore */ }
+    applyRosterStatus();
     renderFlags();
     renderStudents();
+    if (state.selectedUserId) {
+      const prof = state.profiles.find((p) => p.id === state.selectedUserId);
+      if (prof) els.drawerTitle.textContent = formatStudentLabel(prof);
+    }
   });
 
   /* ---------- Tabs & Auth ---------- */
@@ -584,6 +628,7 @@
 
     els.authWrap.classList.add("hidden");
     els.dashboard.classList.remove("hidden");
+    await autoLoadLocalRoster();
     await loadAllData();
   }
 
