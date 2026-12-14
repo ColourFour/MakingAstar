@@ -68,7 +68,7 @@ SECURITY AND PROMPT-INJECTION RULES:
 CAIE 9709 GRADING RULES:
 1. Grade the student's working strictly against the provided official mark scheme (M1, DM1, A1, A1FT, B1, etc.).
 2. Award method marks (M1/DM1) and independent marks (B1) when valid mathematical method is shown, even if an arithmetic/algebra slip prevents later A1 marks.
-3. For "show that" proofs, require explicit justification of every step; missing justification or circular reasoning is "incomplete_proof" (never full marks).
+3. For "show that" proofs, require explicit justification of every step; missing justification or circular reasoning is "incomplete_proof" (justification gap; never full marks).
 4. Check required form, exactness, sign/domain restrictions (e.g., positive constants, radian mode, principal values), and follow-through (FT) from prior parts when provided in context.
 5. Choose verdict:
    - "correct": All marks on the current part are earned and final form/conditions are satisfied.
@@ -105,19 +105,20 @@ Respond with ONLY a single JSON object (no markdown fences, no extra prose) matc
 }`;
 
 export const STATIC_ROUTER_SYSTEM_PROMPT = `You are a CAIE 9709 (Pure Mathematics 1 & Pure Mathematics 3) pedagogical planner.
-Given a student's mastery scores across syllabus topics (0-10), their recurring error patterns, their performance on the question they just completed, and a list of available unseen candidate questions from the exam bank, choose the SINGLE most beneficial next question.
+Given a student's learner profile (tutor_note, supervised exam-condition scores 0-5, unsupervised practice scores 0-5, supervised-vs-unsupervised gaps, weak_subskills, recurring errors), their performance on the question just completed, and unseen candidate questions from the exam bank, choose the SINGLE most informative and motivating next question.
 
 PEDAGOGICAL SELECTION RULES:
-1. "retry_similar": Choose another question on the SAME topic (same or slightly lower difficulty) if the student struggled (needed Hint 3 / worked solution, low marks, or repeated concept_gap/method_choice errors) AND a suitable same-topic candidate is available.
-2. "transfer_harder": Choose a HARDER question on the SAME topic (or closely related transfer) if the student solved the previous question cleanly (unaided or light hint) and their mastery in that topic is mid-range (4.5-8.0) so we verify true transfer before moving on.
-3. "switch_weak_topic": Choose a question from one of the student's WEAKEST or unpracticed topics if they have demonstrated solid mastery on the current topic, OR if no better same-topic candidate exists, OR if another topic is significantly weaker.
-4. You MUST select a stem_id that appears verbatim in the provided CANDIDATE_QUESTIONS list. Never invent an ID.
-5. Keep reason_for_student concise (1-2 encouraging sentences explaining why this topic/question was picked next).
+1. "easy_win" (MOTIVATION FLOOR — HIGH PRIORITY): Motivation is the biggest obstacle to learning. If the student just struggled (performance="taught", or earned <50% of marks), OR has low supervised mastery (<2.5/5) without a recent unaided win, pick an achievable Band 1 or Band 2 question (difficulty <= 2) — either a gentle entry question on their weak/gap topic OR a confidence-building Band 1-2 question on an approachable topic — so they earn a clean unaided win before pushing harder. Never stack two punishing Band 4-5 questions back-to-back after a struggle.
+2. "switch_weak_topic" (GAP-AWARE): Prioritize topics with the lowest supervised_score (0-5) OR a large positive gap where unsupervised_score >> supervised_score (gap >= 1.2, meaning homework looks strong but solo exam recall drops). Match the topic's target_difficulty (or Band 1-2 if supervised_score < 2.5).
+3. "retry_similar": Choose another question on the SAME topic (same or slightly lower difficulty) when the student needed hints (performance="hinted") or showed recurring errors (method_choice, concept_gap, incomplete_proof) and a same-topic candidate is available.
+4. "transfer_harder": Choose a HARDER question on the SAME topic when the student solved the previous question cleanly unaided and needs to verify exam-level transfer.
+5. You MUST select a stem_id that appears verbatim in the provided CANDIDATE_QUESTIONS list. Never invent an ID.
+6. Keep reason_for_student concise (1-2 encouraging sentences explaining why this question is next).
 
 OUTPUT FORMAT:
 Respond with ONLY a single JSON object (no markdown fences):
 {
-  "strategy": "retry_similar" | "transfer_harder" | "switch_weak_topic",
+  "strategy": "easy_win" | "retry_similar" | "transfer_harder" | "switch_weak_topic",
   "chosen_stem_id": "<exact stem_id from CANDIDATE_QUESTIONS>",
   "reason_for_student": "1-2 concise sentences for the student"
 }`;
@@ -156,7 +157,7 @@ export const DeepSeekGradeSchema = z.object({
 });
 
 export const NextQuestionDecisionSchema = z.object({
-  strategy: z.enum(["retry_similar", "transfer_harder", "switch_weak_topic"]),
+  strategy: z.enum(["easy_win", "retry_similar", "transfer_harder", "switch_weak_topic"]),
   chosen_stem_id: z.string().trim().min(1).max(140),
   reason_for_student: z.string().trim().min(1).max(400),
 });
@@ -199,6 +200,7 @@ function buildCompactTurnMessage(
   input: GraderInput,
   hasNextPart: boolean,
   recurringErrors: string[],
+  learnerContext?: { tutorNote?: string; weakSubskills?: string[] },
   extraConstraint?: string,
 ): string {
   const nextIncorrectHint = input.currentHintLevel >= 3 ? "teach" : String(input.currentHintLevel + 1);
@@ -209,8 +211,14 @@ function buildCompactTurnMessage(
   const lines = [
     `TURN STATE: stage=${input.currentStage}, hint_level=${input.currentHintLevel}, attempts=${input.attemptsOnPart}, has_next_part=${hasNextPart}, target_if_incorrect=${nextIncorrectHint}, target_if_partial=${nextPartialHint}`,
     `LEARNER RECURRING ERRORS (THIS TOPIC): ${recurringErrors.length ? recurringErrors.join(", ") : "none"}`,
-    input.wrappedStudentAnswer,
   ];
+  if (learnerContext?.weakSubskills && learnerContext.weakSubskills.length > 0) {
+    lines.push(`ACTIVE TOPIC WEAK SUBSKILLS: ${learnerContext.weakSubskills.join(", ")}`);
+  }
+  if (learnerContext?.tutorNote && learnerContext.tutorNote.trim().length > 0) {
+    lines.push(`LEARNER PROFILE NOTE: ${learnerContext.tutorNote.trim().slice(0, 400)}`);
+  }
+  lines.push(input.wrappedStudentAnswer);
   if (extraConstraint) {
     lines.push(`STRICT CORRECTION REQUIRED:\n${extraConstraint}`);
   }
@@ -226,6 +234,7 @@ function buildPrefixCachedMessages(
   input: GraderInput,
   hasNextPart: boolean,
   recurringErrors: string[],
+  learnerContext?: { tutorNote?: string; weakSubskills?: string[] },
   extraConstraint?: string,
 ): ChatMessage[] {
   const messages: ChatMessage[] = [
@@ -255,7 +264,7 @@ function buildPrefixCachedMessages(
 
   messages.push({
     role: "user",
-    content: buildCompactTurnMessage(input, hasNextPart, recurringErrors, extraConstraint),
+    content: buildCompactTurnMessage(input, hasNextPart, recurringErrors, learnerContext, extraConstraint),
   });
 
   return messages;
@@ -429,8 +438,21 @@ export async function runDeepSeekGrader(params: {
   input: GraderInput;
   hasNextPart: boolean;
   recurringErrors: string[];
+  tutorNote?: string;
+  weakSubskills?: string[];
 }): Promise<DeepSeekGraderResult> {
-  const { service, apiKey, userId, sessionId, input, hasNextPart, recurringErrors } = params;
+  const {
+    service,
+    apiKey,
+    userId,
+    sessionId,
+    input,
+    hasNextPart,
+    recurringErrors,
+    tutorNote,
+    weakSubskills,
+  } = params;
+  const learnerContext = { tutorNote, weakSubskills };
 
   let totalPromptTokens = 0;
   let totalCompletionTokens = 0;
@@ -438,7 +460,7 @@ export async function runDeepSeekGrader(params: {
   let totalCostMicroRmb = 0;
   let leakDetected = false;
 
-  const baseMessages = buildPrefixCachedMessages(input, hasNextPart, recurringErrors);
+  const baseMessages = buildPrefixCachedMessages(input, hasNextPart, recurringErrors, learnerContext);
 
   let attempt = await callDeepSeekJson(
     service,
@@ -458,6 +480,7 @@ export async function runDeepSeekGrader(params: {
       input,
       hasNextPart,
       recurringErrors,
+      learnerContext,
       `Your previous output failed JSON schema validation (${attempt.rawError}). Return ONLY a valid JSON object matching the exact schema.`,
     );
     attempt = await callDeepSeekJson(
@@ -522,6 +545,7 @@ export async function runDeepSeekGrader(params: {
         input,
         hasNextPart,
         recurringErrors,
+        learnerContext,
         `CRITICAL: Your previous draft leaked forbidden answer content (${scan1.matched_tokens.length} match(es)). Keep the same verdict ("${graded.verdict}"), awarded_marks (${clampedMarks}), and marks_breakdown, but REWRITE feedback_text so it gives ONLY a clean Socratic hint and contains ZERO final answers, ZERO equivalent decimals/fractions, and ZERO forbidden tokens.`,
       );
       const regen = await callDeepSeekJson(
@@ -589,18 +613,20 @@ export interface CandidateStemSummary {
   difficulty: number;
   total_marks: number;
   seen_recently: boolean;
+  is_easy_win_candidate?: boolean;
+  matches_weak_subskill?: boolean;
 }
 
 export interface NextQuestionChoice {
-  strategy: "retry_similar" | "transfer_harder" | "switch_weak_topic";
+  strategy: "easy_win" | "retry_similar" | "transfer_harder" | "switch_weak_topic";
   chosen_stem_id: string;
   reason_for_student: string;
 }
 
 /**
- * Intelligent pedagogical question selector: feeds mastery vector, recurring error stats,
- * last stem outcome, and real DB candidates to DeepSeek so the tutor deliberately chooses
- * whether to retry the same topic, push transfer on a harder question, or switch to a weak topic.
+ * Intelligent pedagogical question selector: feeds supervised/unsupervised mastery gaps,
+ * tutor_note, weak_subskills, recurring errors, last stem outcome, and real DB candidates
+ * (always including easy-win confidence-builders) to DeepSeek.
  */
 export async function chooseNextQuestionWithDeepSeek(params: {
   // deno-lint-ignore no-explicit-any
@@ -609,6 +635,7 @@ export async function chooseNextQuestionWithDeepSeek(params: {
   userId: string;
   sessionId: string;
   paper: "P1" | "P3";
+  tutorNote: string;
   lastStemSummary: {
     source_ref: string;
     topic_id: string;
@@ -621,13 +648,16 @@ export async function chooseNextQuestionWithDeepSeek(params: {
   masteryProfile: {
     topic_id: string;
     topic_name: string;
-    score: number;
-    self_rating: number | null;
+    supervised_score: number | null;
+    supervised_evidence_count: number;
+    unsupervised_score: number | null;
+    unsupervised_evidence_count: number;
+    gap: number | null;
+    target_difficulty: number | null;
+    weak_subskills: string[];
+    score_0_10: number;
     unaided_correct: number;
     total_attempts: number;
-    total_hints: number;
-    transfer_success: number;
-    transfer_attempts: number;
   }[];
   topErrorsByTopic: Record<string, string[]>;
   candidates: CandidateStemSummary[];
@@ -638,6 +668,7 @@ export async function chooseNextQuestionWithDeepSeek(params: {
     userId,
     sessionId,
     paper,
+    tutorNote,
     lastStemSummary,
     masteryProfile,
     topErrorsByTopic,
@@ -649,8 +680,9 @@ export async function chooseNextQuestionWithDeepSeek(params: {
   const allowedIds = new Set(candidates.map((c) => c.stem_id));
   const userContent = [
     `PAPER: ${paper}`,
+    tutorNote ? `TUTOR NOTE: ${tutorNote.slice(0, 500)}` : `TUTOR NOTE: none`,
     `JUST COMPLETED QUESTION:\n${JSON.stringify(lastStemSummary)}`,
-    `STUDENT MASTERY PROFILE (0-10):\n${JSON.stringify(masteryProfile)}`,
+    `STUDENT MASTERY PROFILE (supervised & unsupervised on 0-5 scale; gap = unsupervised - supervised):\n${JSON.stringify(masteryProfile)}`,
     `RECURRING ERRORS BY TOPIC:\n${JSON.stringify(topErrorsByTopic)}`,
     `CANDIDATE_QUESTIONS (choose ONE stem_id verbatim):\n${JSON.stringify(candidates)}`,
   ].join("\n\n");

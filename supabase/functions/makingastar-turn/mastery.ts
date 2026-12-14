@@ -8,6 +8,8 @@ export interface MasteryUpdateInput {
   topicId: string;
   difficulty: number; // 1..5
   verdict: "correct" | "partial" | "incorrect" | "clarification";
+  awardedMarks: number;
+  maxMarks: number;
   attemptsBeforeTurn: number;
   hintLevelBeforeTurn: number;
   hintLevelGiven: number;
@@ -21,10 +23,22 @@ export interface MasteryUpdateResult {
   newScore: number;
   unaidedCorrect: boolean;
   recordedErrorType: LearnerErrorType | null;
+  unsupervisedScore: number | null;
+  unsupervisedEvidenceCount: number;
 }
 
 function clampScore(val: number): number {
   return Math.round(Math.min(10, Math.max(0, val)) * 100) / 100;
+}
+
+function clampScore05(val: number): number {
+  return Math.round(Math.min(5, Math.max(0, val)) * 100) / 100;
+}
+
+function todayShanghaiDate(): string {
+  // Asia/Shanghai is UTC+8 year-round (no DST)
+  const shanghaiMs = Date.now() + 8 * 60 * 60 * 1000;
+  return new Date(shanghaiMs).toISOString().slice(0, 10);
 }
 
 export function computeMasteryDelta(input: {
@@ -54,6 +68,23 @@ export function computeMasteryDelta(input: {
 
   // incorrect (before teach)
   return -0.25;
+}
+
+function computeUnsupervisedObservation05(input: {
+  verdict: "correct" | "partial" | "incorrect";
+  unaided: boolean;
+  hintLevelBeforeTurn: number;
+  awardedMarks: number;
+  maxMarks: number;
+}): number {
+  if (input.verdict === "correct") {
+    if (input.unaided) return 5.0;
+    if (input.hintLevelBeforeTurn <= 1) return 4.0;
+    return 3.0;
+  }
+  // Worked solution revealed (taught)
+  const ratio = input.maxMarks > 0 ? Math.min(1, Math.max(0, input.awardedMarks / input.maxMarks)) : 0;
+  return clampScore05(Math.max(1.0, Math.min(2.5, 1.0 + ratio * 1.5)));
 }
 
 export async function updateMasteryAndErrors(
@@ -92,24 +123,69 @@ export async function updateMasteryAndErrors(
   const incTransferSuccess =
     input.isTransferStem && input.verdict === "correct" && input.hintLevelBeforeTurn <= 1 ? 1 : 0;
 
-  const nextRow = {
-    user_id: input.userId,
-    topic_id: input.topicId,
-    score: newScore,
-    self_rating: existing?.self_rating ?? null,
-    unaided_correct: (existing?.unaided_correct ?? 0) + (unaided ? 1 : 0),
-    total_attempts: (existing?.total_attempts ?? 0) + 1,
-    total_hints: (existing?.total_hints ?? 0) + (input.hintLevelGiven > 0 ? 1 : 0),
-    transfer_success: (existing?.transfer_success ?? 0) + incTransferSuccess,
-    transfer_attempts: (existing?.transfer_attempts ?? 0) + incTransferAttempt,
-  };
+  // Tutor-writable unsupervised rolling 0-5 score (updated when a part resolves; NEVER touches supervised_*)
+  const prevUnsupCnt = Number(existing?.unsupervised_evidence_count ?? 0);
+  const prevUnsupScore = existing?.unsupervised_score != null ? Number(existing.unsupervised_score) : null;
+  let nextUnsupCnt = prevUnsupCnt;
+  let nextUnsupScore = prevUnsupScore;
+  let nextUnsupDate: string | null = existing?.unsupervised_last_assessed ?? null;
 
-  const { error: mastErr } = await service
-    .from("mastery")
-    .upsert(nextRow, { onConflict: "user_id,topic_id" });
+  if (partResolved) {
+    const obs05 = computeUnsupervisedObservation05({
+      verdict: input.verdict,
+      unaided,
+      hintLevelBeforeTurn: input.hintLevelBeforeTurn,
+      awardedMarks: input.awardedMarks,
+      maxMarks: input.maxMarks,
+    });
+    const weight = prevUnsupScore !== null ? Math.min(10, Math.max(1, prevUnsupCnt)) : 0;
+    nextUnsupScore = prevUnsupScore !== null
+      ? clampScore05((prevUnsupScore * weight + obs05) / (weight + 1))
+      : obs05;
+    nextUnsupCnt = prevUnsupCnt + 1;
+    nextUnsupDate = todayShanghaiDate();
+  }
 
-  if (mastErr) {
-    throw new Error(`Failed to update mastery: ${mastErr.message}`);
+  // Strictly write ONLY tutor-writable columns (never overwrite teacher-owned supervised_*)
+  if (existing) {
+    const { error: mastErr } = await service
+      .from("mastery")
+      .update({
+        score: newScore,
+        unaided_correct: (existing.unaided_correct ?? 0) + (unaided ? 1 : 0),
+        total_attempts: (existing.total_attempts ?? 0) + 1,
+        total_hints: (existing.total_hints ?? 0) + (input.hintLevelGiven > 0 ? 1 : 0),
+        transfer_success: (existing.transfer_success ?? 0) + incTransferSuccess,
+        transfer_attempts: (existing.transfer_attempts ?? 0) + incTransferAttempt,
+        unsupervised_score: nextUnsupScore,
+        unsupervised_evidence_count: nextUnsupCnt,
+        unsupervised_last_assessed: nextUnsupDate,
+      })
+      .eq("user_id", input.userId)
+      .eq("topic_id", input.topicId);
+
+    if (mastErr) {
+      throw new Error(`Failed to update mastery: ${mastErr.message}`);
+    }
+  } else {
+    const { error: mastErr } = await service.from("mastery").insert({
+      user_id: input.userId,
+      topic_id: input.topicId,
+      score: newScore,
+      self_rating: null,
+      unaided_correct: unaided ? 1 : 0,
+      total_attempts: 1,
+      total_hints: input.hintLevelGiven > 0 ? 1 : 0,
+      transfer_success: incTransferSuccess,
+      transfer_attempts: incTransferAttempt,
+      unsupervised_score: nextUnsupScore,
+      unsupervised_evidence_count: nextUnsupCnt,
+      unsupervised_last_assessed: nextUnsupDate,
+    });
+
+    if (mastErr) {
+      throw new Error(`Failed to insert mastery: ${mastErr.message}`);
+    }
   }
 
   let recordedError: LearnerErrorType | null = null;
@@ -147,5 +223,7 @@ export async function updateMasteryAndErrors(
     newScore,
     unaidedCorrect: unaided,
     recordedErrorType: recordedError,
+    unsupervisedScore: nextUnsupScore,
+    unsupervisedEvidenceCount: nextUnsupCnt,
   };
 }

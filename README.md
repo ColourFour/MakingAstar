@@ -24,8 +24,27 @@ Static HTML/JS tutoring app backed by Supabase (Auth, Postgres + RLS, Deno Edge 
 ## Quick Commands (Local)
 
 - **Student app preview:** `python3 -m http.server 8000 -d docs`
-- **Local teacher admin console:** `python3 -m http.server 8001 -d admin` (never deploy `admin/` to GitHub Pages)
+- **Local teacher admin console:** `python3 -m http.server 8001 --bind 127.0.0.1 -d admin` (never deploy `admin/` to GitHub Pages)
 - **Provision/reconcile student accounts:** `python3 scripts/create_accounts.py --csv /path/to/AS-A2-roster-and-marks.csv`
-- **Seed historical mastery priors from Drive CSV:** `python3 scripts/seed_prior_profiles.py --csv /path/to/AS-A2-roster-and-marks.csv`
-- **Import CAIE 9709 P1/P3 questions from `question_bank_v3.json`:** `python3 scripts/import_exam_bank.py --image-base-url https://... --limit-per-topic 15`
+- **Import CAIE 9709 P1/P3 questions from `question_bank_v3.json`:** `python3 scripts/import_exam_bank.py --min-year 0 --include-review --limit-per-topic 0 --image-base-url https://colourfour.github.io/MakingAstar/assets/questions --copy-question-images docs/assets/questions`
 - **Run red-team security suite:** `python3 tests/run_redteam.py`
+
+## Learner Profile Sync Workflow (`learner_profiles_v1.json`)
+
+Drive file ID: `1Ed_0htp9D0sFL2eq0e3Jm_Ha3erNgIvD` (strictly local in `.private/learner_profiles_v1.json`, gitignored).
+
+1. **Before weekly grading / score predictions (pull tutor practice into JSON):**
+   ```bash
+   gdrive readonly download 1Ed_0htp9D0sFL2eq0e3Jm_Ha3erNgIvD --out .private/learner_profiles_v1.json
+   python3 scripts/sync_learner_profiles.py --push-back .private/learner_profiles_v1.json
+   gdrive mutate update 1Ed_0htp9D0sFL2eq0e3Jm_Ha3erNgIvD .private/learner_profiles_v1.json
+   ```
+   Merges **only** tutor-writable fields (`unsupervised`, `seen_stem_ids`, `errors`, `weak_subskills`); never overwrites `supervised`, `predictions`, `prior_official`, `calibration_models`, `reserved_test_stem_ids`, or `P4`/`P5`.
+
+2. **After weekly grading / updating `reserved_test_stem_ids` (push teacher updates into Supabase):**
+   ```bash
+   gdrive readonly download 1Ed_0htp9D0sFL2eq0e3Jm_Ha3erNgIvD --out .private/learner_profiles_v1.json
+   python3 scripts/sync_learner_profiles.py --pull .private/learner_profiles_v1.json
+   ```
+
+**Unified 6-value error taxonomy:** `concept_gap`, `method_choice`, `algebra_slip`, `missing_condition`, `incomplete_proof` (alias: `justification_gap`), `rounding_or_form`.

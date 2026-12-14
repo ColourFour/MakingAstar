@@ -63,6 +63,7 @@ interface ProfileRow {
   last_strike_at: string | null;
   cooldown_until: string | null;
   is_locked: boolean;
+  tutor_note: string;
 }
 
 interface SessionRow {
@@ -145,75 +146,181 @@ async function loadActivePaperStemsWithFirstParts(
   return { stems, firstPartByStem };
 }
 
+interface MasteryRowLite {
+  topic_id: string;
+  score: number;
+  self_rating: number | null;
+  unaided_correct: number;
+  total_attempts: number;
+  total_hints: number;
+  transfer_success: number;
+  transfer_attempts: number;
+  supervised_score: number | null;
+  supervised_evidence_count: number;
+  supervised_last_assessed: string | null;
+  unsupervised_score: number | null;
+  unsupervised_evidence_count: number;
+  unsupervised_last_assessed: string | null;
+  target_difficulty: number | null;
+  weak_subskills: string[] | null;
+}
+
+const SUBSKILL_STOPWORDS = new Set([
+  "of", "in", "to", "for", "and", "or", "with", "the", "a", "an", "as", "by", "on", "from", "using", "via",
+]);
+
+function matchesWeakSubskills(promptText: string, weakSubskills: string[] | null | undefined): boolean {
+  if (!weakSubskills || weakSubskills.length === 0 || !promptText) return false;
+  const hay = promptText.toLowerCase();
+  for (const raw of weakSubskills) {
+    const tokens = raw
+      .toLowerCase()
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length >= 4 && !SUBSKILL_STOPWORDS.has(t));
+    if (tokens.some((tok) => hay.includes(tok))) return true;
+  }
+  return false;
+}
+
+/**
+ * Higher priority = more urgent to practice:
+ * - Low supervised_score (0-5) raises priority most strongly.
+ * - Large positive gap (unsupervised_score >> supervised_score) adds a strong boost
+ *   so students close homework-vs-exam recall gaps.
+ */
+function computeTopicPriority(m: MasteryRowLite | undefined): number {
+  if (!m) return 2.5;
+  const sup = m.supervised_score != null ? Number(m.supervised_score) : null;
+  const unsup = m.unsupervised_score != null ? Number(m.unsupervised_score) : null;
+  const base05 = sup ?? unsup ?? (Number(m.score ?? 5) / 2);
+  const gap = sup !== null && unsup !== null ? Math.max(0, unsup - sup) : 0;
+  return (5 - base05) + gap * 0.75;
+}
+
+/**
+ * Easy-win entry difficulty floor:
+ * Keeps opening / confidence-builder questions approachable (Band 1-2) when supervised
+ * mastery is low or when an easy win is requested to protect student motivation.
+ */
+function computeTargetDifficultyForTopic(
+  m: MasteryRowLite | undefined,
+  preferEasyWin: boolean,
+): number {
+  const rawTarget = m?.target_difficulty != null ? Number(m.target_difficulty) : 2;
+  const sup = m?.supervised_score != null ? Number(m.supervised_score) : null;
+  if (preferEasyWin) {
+    if (sup !== null && sup < 2.5) return Math.min(2, Math.max(1, rawTarget));
+    return Math.min(2, Math.max(1, rawTarget - 1));
+  }
+  if (sup !== null && sup < 2.2) return Math.min(2, Math.max(1, rawTarget));
+  return Math.min(5, Math.max(1, rawTarget));
+}
+
+// deno-lint-ignore no-explicit-any
+async function recordTutorSeenStem(service: any, userId: string, stemId: string): Promise<void> {
+  if (!stemId) return;
+  await service
+    .from("student_seen_stems")
+    .upsert(
+      { user_id: userId, stem_id: stemId, source: "tutor", seen_at: new Date().toISOString() },
+      { onConflict: "user_id,stem_id", ignoreDuplicates: true },
+    );
+}
+
 // deno-lint-ignore no-explicit-any
 async function pickNextStemForStudent(
   // deno-lint-ignore no-explicit-any
   service: any,
   userId: string,
   paper: "P1" | "P3",
-  options?: { excludeStemIds?: Set<string>; targetDifficulty?: number | null },
+  options?: { excludeStemIds?: Set<string>; targetDifficulty?: number | null; preferEasyWin?: boolean },
 ) {
-  const { stems, firstPartByStem } = await loadActivePaperStemsWithFirstParts(service, paper);
+  const [loadedBank, recentSessRes, masteryRes, reservedRes, seenRes] = await Promise.all([
+    loadActivePaperStemsWithFirstParts(service, paper),
+    service
+      .from("sessions")
+      .select("current_stem_id")
+      .eq("user_id", userId)
+      .eq("paper", paper)
+      .order("started_at", { ascending: false })
+      .limit(20),
+    service
+      .from("mastery")
+      .select("topic_id, score, self_rating, unaided_correct, total_attempts, total_hints, transfer_success, transfer_attempts, supervised_score, supervised_evidence_count, supervised_last_assessed, unsupervised_score, unsupervised_evidence_count, unsupervised_last_assessed, target_difficulty, weak_subskills")
+      .eq("user_id", userId),
+    service.from("reserved_test_stems").select("stem_id"),
+    service.from("student_seen_stems").select("stem_id").eq("user_id", userId),
+  ]);
+
+  const { stems, firstPartByStem } = loadedBank;
   if (stems.length === 0) {
     throw new Error(`No active ${paper} questions are seeded yet.`);
   }
 
-  const { data: recentSessions } = await service
-    .from("sessions")
-    .select("current_stem_id")
-    .eq("user_id", userId)
-    .eq("paper", paper)
-    .order("started_at", { ascending: false })
-    .limit(20);
-
-  const usedIds = new Set<string>(
-    (recentSessions || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean),
+  // Hard block reserved upcoming-test stems (never served)
+  const reservedIds = new Set<string>(
+    (reservedRes.data || []).map((r: { stem_id: string }) => r.stem_id),
   );
+  const seenProfileIds = new Set<string>(
+    (seenRes.data || []).map((r: { stem_id: string }) => r.stem_id),
+  );
+  const usedIds = new Set<string>([
+    ...seenProfileIds,
+    ...((recentSessRes.data || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean) as string[]),
+  ]);
   const excludeIds = options?.excludeStemIds ?? new Set<string>();
-  const targetDiff = options?.targetDifficulty ?? null;
+  const targetDiffOverride = options?.targetDifficulty ?? null;
+  const preferEasyWin = Boolean(options?.preferEasyWin);
 
-  // Prefer lowest-mastery topic when no targetDifficulty override is requested
-  const { data: masteryRows } = await service
-    .from("mastery")
-    .select("topic_id, score")
-    .eq("user_id", userId);
-
-  const masteryMap = new Map<string, number>();
-  for (const row of masteryRows || []) {
-    masteryMap.set(row.topic_id, Number(row.score));
+  const masteryMap = new Map<string, MasteryRowLite>();
+  for (const row of (masteryRes.data || []) as MasteryRowLite[]) {
+    masteryMap.set(row.topic_id, row);
   }
 
-  const candidates = stems
-    .filter((s) => firstPartByStem.has(s.id))
-    .sort((a, b) => {
-      const aExcl = excludeIds.has(a.id) ? 1 : 0;
-      const bExcl = excludeIds.has(b.id) ? 1 : 0;
-      if (aExcl !== bExcl) return aExcl - bExcl;
-
-      const aUsed = usedIds.has(a.id) ? 1 : 0;
-      const bUsed = usedIds.has(b.id) ? 1 : 0;
-      if (aUsed !== bUsed) return aUsed - bUsed;
-
-      const aPart = firstPartByStem.get(a.id)!;
-      const bPart = firstPartByStem.get(b.id)!;
-
-      if (targetDiff !== null) {
-        const aDelta = Math.abs(aPart.difficulty - targetDiff);
-        const bDelta = Math.abs(bPart.difficulty - targetDiff);
-        if (aDelta !== bDelta) return aDelta - bDelta;
-      }
-
-      const aScore = masteryMap.get(aPart.topic_id) ?? 5;
-      const bScore = masteryMap.get(bPart.topic_id) ?? 5;
-      if (aScore !== bScore) return aScore - bScore;
-
-      // Prefer recent exam papers when mastery & difficulty tie
-      return (b.exam_year ?? 0) - (a.exam_year ?? 0);
-    });
-
-  if (candidates.length === 0) {
-    throw new Error(`Active ${paper} stems exist, but none have part 1 configured.`);
+  const eligible = stems.filter((s) => firstPartByStem.has(s.id) && !reservedIds.has(s.id));
+  if (eligible.length === 0) {
+    throw new Error(`No unreserved active ${paper} stems with part 1 available.`);
   }
+
+  const candidates = eligible.sort((a, b) => {
+    const aExcl = excludeIds.has(a.id) ? 1 : 0;
+    const bExcl = excludeIds.has(b.id) ? 1 : 0;
+    if (aExcl !== bExcl) return aExcl - bExcl;
+
+    const aUsed = usedIds.has(a.id) ? 1 : 0;
+    const bUsed = usedIds.has(b.id) ? 1 : 0;
+    if (aUsed !== bUsed) return aUsed - bUsed;
+
+    const aPart = firstPartByStem.get(a.id)!;
+    const bPart = firstPartByStem.get(b.id)!;
+    const aMast = masteryMap.get(aPart.topic_id);
+    const bMast = masteryMap.get(bPart.topic_id);
+
+    // 1. Gap-aware topic priority (lowest supervised + largest unsupervised-supervised gap)
+    const aPri = computeTopicPriority(aMast);
+    const bPri = computeTopicPriority(bMast);
+    if (Math.abs(aPri - bPri) > 0.25) return bPri - aPri;
+
+    // 2. Match target difficulty (with easy-win Band 1-2 cap for motivation floor)
+    const aTarget = targetDiffOverride ?? computeTargetDifficultyForTopic(aMast, preferEasyWin);
+    const bTarget = targetDiffOverride ?? computeTargetDifficultyForTopic(bMast, preferEasyWin);
+    const aDelta = Math.abs(aPart.difficulty - aTarget);
+    const bDelta = Math.abs(bPart.difficulty - bTarget);
+    if (aDelta !== bDelta) return aDelta - bDelta;
+
+    // 3. Prefer post-2020 syllabus papers first
+    const aModern = (a.exam_year ?? 0) >= 2020 ? 1 : 0;
+    const bModern = (b.exam_year ?? 0) >= 2020 ? 1 : 0;
+    if (aModern !== bModern) return bModern - aModern;
+
+    // 4. Boost stems matching student's weak_subskills
+    const aWeak = matchesWeakSubskills(a.prompt_text, aMast?.weak_subskills) ? 1 : 0;
+    const bWeak = matchesWeakSubskills(b.prompt_text, bMast?.weak_subskills) ? 1 : 0;
+    if (aWeak !== bWeak) return bWeak - aWeak;
+
+    // 5. Prefer recent exam papers when tied
+    return (b.exam_year ?? 0) - (a.exam_year ?? 0);
+  });
 
   const chosenStem = candidates[0];
   const chosenPart = firstPartByStem.get(chosenStem.id)!;
@@ -228,7 +335,11 @@ async function createNewSessionWithOpeningTurn(
   paper: "P1" | "P3",
   isDiagnostic: boolean,
 ) {
-  const { stem, firstPart } = await pickNextStemForStudent(service, profile.id, paper);
+  // Open every session with an approachable ("easy win") entry question on their top gap topic
+  const { stem, firstPart } = await pickNextStemForStudent(service, profile.id, paper, {
+    preferEasyWin: true,
+  });
+  await recordTutorSeenStem(service, profile.id, stem.id);
 
   const { data: lastSession } = await service
     .from("sessions")
@@ -699,18 +810,29 @@ Deno.serve(async (req: Request) => {
       const secret = secretRes.data as PartSecret;
       const recentTurns = (recentTurnsRes.data || []).reverse();
 
-      const { data: topErrRows } = await service
-        .from("learner_error_stats")
-        .select("error_type, occurrences")
-        .eq("user_id", userId)
-        .eq("topic_id", currentPart.topic_id)
-        .gt("occurrences", 0)
-        .order("occurrences", { ascending: false })
-        .limit(2);
+      const [topErrRes, topicMastRes] = await Promise.all([
+        service
+          .from("learner_error_stats")
+          .select("error_type, occurrences")
+          .eq("user_id", userId)
+          .eq("topic_id", currentPart.topic_id)
+          .gt("occurrences", 0)
+          .order("occurrences", { ascending: false })
+          .limit(2),
+        service
+          .from("mastery")
+          .select("weak_subskills")
+          .eq("user_id", userId)
+          .eq("topic_id", currentPart.topic_id)
+          .maybeSingle(),
+      ]);
 
-      const recurringErrors = (topErrRows || []).map(
+      const recurringErrors = (topErrRes.data || []).map(
         (r: { error_type: string; occurrences: number }) => `${r.error_type} (${r.occurrences}x)`,
       );
+      const activeWeakSubskills: string[] = Array.isArray(topicMastRes.data?.weak_subskills)
+        ? topicMastRes.data.weak_subskills
+        : [];
 
       // 4. Invoke DeepSeek (`deepseek-chat`) when DEEPSEEK_API_KEY is configured, else mock grader
       const graderInput = {
@@ -741,6 +863,8 @@ Deno.serve(async (req: Request) => {
             input: graderInput,
             hasNextPart: Boolean(nextPart),
             recurringErrors,
+            tutorNote: typedProfile.tutor_note || "",
+            weakSubskills: activeWeakSubskills,
           });
           graded = dsRes;
           leakDetected = dsRes.leak_detected;
@@ -884,12 +1008,14 @@ Deno.serve(async (req: Request) => {
         tutorReply += `\n\n---\n**Question complete (${stemRes.data.source_ref}).** Choose **Next Question** below to continue, or **Finish Session** for your summary.`;
       }
 
-      // 6. Update diagnostic learner profile (mastery & learner_error_stats)
+      // 6. Update diagnostic learner profile (tutor-writable mastery, unsupervised 0-5, & error stats)
       const masteryUpdate = await updateMasteryAndErrors(service, {
         userId,
         topicId: currentPart.topic_id,
         difficulty: currentPart.difficulty,
         verdict: graded.verdict,
+        awardedMarks: graded.awarded_marks,
+        maxMarks: currentPart.marks,
         attemptsBeforeTurn: session.attempts_on_part,
         hintLevelBeforeTurn: session.hint_level,
         hintLevelGiven: transition.hintLevelGiven,
@@ -1075,8 +1201,8 @@ Deno.serve(async (req: Request) => {
 
       const targetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
 
-      // Load full mastery profile, error stats, topics, and candidate stems for intelligent routing
-      const [topicsRes, masteryRes, errStatsRes, recentSessRes, loadedBank] = await Promise.all([
+      // Load full mastery profile (supervised + unsupervised + gaps + weak_subskills), reserved blocks, seen stems, and bank
+      const [topicsRes, masteryRes, errStatsRes, recentSessRes, reservedRes, seenRes, loadedBank] = await Promise.all([
         service
           .from("topics")
           .select("id, name, sort_order")
@@ -1085,7 +1211,7 @@ Deno.serve(async (req: Request) => {
           .order("sort_order", { ascending: true }),
         service
           .from("mastery")
-          .select("topic_id, score, self_rating, unaided_correct, total_attempts, total_hints, transfer_success, transfer_attempts")
+          .select("topic_id, score, self_rating, unaided_correct, total_attempts, total_hints, transfer_success, transfer_attempts, supervised_score, supervised_evidence_count, supervised_last_assessed, unsupervised_score, unsupervised_evidence_count, unsupervised_last_assessed, target_difficulty, weak_subskills")
           .eq("user_id", userId),
         service
           .from("learner_error_stats")
@@ -1100,6 +1226,8 @@ Deno.serve(async (req: Request) => {
           .eq("paper", session.paper)
           .order("started_at", { ascending: false })
           .limit(20),
+        service.from("reserved_test_stems").select("stem_id"),
+        service.from("student_seen_stems").select("stem_id").eq("user_id", userId),
         loadActivePaperStemsWithFirstParts(service, session.paper),
       ]);
 
@@ -1107,21 +1235,27 @@ Deno.serve(async (req: Request) => {
       const topicNameById = new Map<string, string>();
       for (const t of topicsList) topicNameById.set(t.id, t.name);
 
-      const masteryByTopic = new Map<string, Record<string, unknown>>();
-      for (const m of masteryRes.data || []) masteryByTopic.set(m.topic_id, m);
+      const masteryByTopic = new Map<string, MasteryRowLite>();
+      for (const m of (masteryRes.data || []) as MasteryRowLite[]) masteryByTopic.set(m.topic_id, m);
 
       const masteryProfile = topicsList.map((t: { id: string; name: string }) => {
         const m = masteryByTopic.get(t.id);
+        const sup = m?.supervised_score != null ? Number(m.supervised_score) : null;
+        const unsup = m?.unsupervised_score != null ? Number(m.unsupervised_score) : null;
+        const gap = sup !== null && unsup !== null ? Math.round((unsup - sup) * 100) / 100 : null;
         return {
           topic_id: t.id,
           topic_name: t.name,
-          score: m ? Number(m.score) : 5.0,
-          self_rating: m?.self_rating != null ? Number(m.self_rating) : null,
+          supervised_score: sup,
+          supervised_evidence_count: Number(m?.supervised_evidence_count ?? 0),
+          unsupervised_score: unsup,
+          unsupervised_evidence_count: Number(m?.unsupervised_evidence_count ?? 0),
+          gap,
+          target_difficulty: m?.target_difficulty != null ? Number(m.target_difficulty) : null,
+          weak_subskills: Array.isArray(m?.weak_subskills) ? m!.weak_subskills : [],
+          score_0_10: m ? Number(m.score) : 5.0,
           unaided_correct: Number(m?.unaided_correct ?? 0),
           total_attempts: Number(m?.total_attempts ?? 0),
-          total_hints: Number(m?.total_hints ?? 0),
-          transfer_success: Number(m?.transfer_success ?? 0),
-          transfer_attempts: Number(m?.transfer_attempts ?? 0),
         };
       });
 
@@ -1135,18 +1269,26 @@ Deno.serve(async (req: Request) => {
         }
       }
 
+      const reservedIds = new Set<string>(
+        (reservedRes.data || []).map((r: { stem_id: string }) => r.stem_id),
+      );
+      const profileSeenIds = new Set<string>(
+        (seenRes.data || []).map((r: { stem_id: string }) => r.stem_id),
+      );
+      const recentUsedStems = new Set<string>([
+        ...profileSeenIds,
+        ...((recentSessRes.data || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean) as string[]),
+      ]);
+
       const allStems = loadedBank.stems;
       const firstPartByStem = loadedBank.firstPartByStem;
-      const recentUsedStems = new Set<string>(
-        (recentSessRes.data || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean),
-      );
 
-      // Build a diverse shortlist of up to 8 real DB candidates:
-      // up to 3 from the same topic (retry_similar / transfer_harder) + up to 5 from weakest other topics (switch_weak_topic)
-      const allCandidates: CandidateStemSummary[] = allStems
-        .filter((s: { id: string }) => firstPartByStem.has(s.id) && s.id !== session.current_stem_id)
-        .map((s: { id: string; source_ref: string; total_marks: number }) => {
+      // Hard-exclude reserved upcoming-test stems and current stem; flag seen stems
+      const allCandidates: (CandidateStemSummary & { exam_year: number; topic_priority: number })[] = allStems
+        .filter((s) => firstPartByStem.has(s.id) && s.id !== session.current_stem_id && !reservedIds.has(s.id))
+        .map((s) => {
           const fp = firstPartByStem.get(s.id)!;
+          const m = masteryByTopic.get(fp.topic_id);
           return {
             stem_id: s.id,
             source_ref: s.source_ref,
@@ -1155,53 +1297,107 @@ Deno.serve(async (req: Request) => {
             difficulty: fp.difficulty,
             total_marks: s.total_marks,
             seen_recently: seenStems.has(s.id) || recentUsedStems.has(s.id),
+            is_easy_win_candidate: fp.difficulty <= 2,
+            matches_weak_subskill: matchesWeakSubskills(s.prompt_text, m?.weak_subskills),
+            exam_year: s.exam_year ?? 0,
+            topic_priority: computeTopicPriority(m),
           };
+        });
+
+      const modernPref = (a: { exam_year: number }, b: { exam_year: number }) => {
+        const am = a.exam_year >= 2020 ? 1 : 0;
+        const bm = b.exam_year >= 2020 ? 1 : 0;
+        if (am !== bm) return bm - am;
+        return b.exam_year - a.exam_year;
+      };
+
+      // Build a balanced shortlist of up to 10 real unseen DB candidates:
+      //  - Up to 2 EASY-WIN candidates (Band 1-2: 1 on active/weak gap topic + 1 confidence-builder)
+      //  - Up to 3 same-topic candidates near targetDifficulty
+      //  - Up to 5 gap/weakest-supervised topic candidates matched near their target_difficulty
+      const easyWinPool = allCandidates
+        .filter((c) => !c.seen_recently && c.difficulty <= 2)
+        .sort((a, b) => {
+          const aPriDiff = Math.abs(b.topic_priority - a.topic_priority);
+          if (aPriDiff > 0.3) return b.topic_priority - a.topic_priority;
+          return modernPref(a, b);
+        });
+
+      const confidentEasyWinPool = allCandidates
+        .filter((c) => !c.seen_recently && c.difficulty <= 2 && c.topic_id !== prevTopicId)
+        .sort((a, b) => {
+          // Prefer a topic where the student has solid footing for a guaranteed morale boost
+          if (Math.abs(a.topic_priority - b.topic_priority) > 0.3) return a.topic_priority - b.topic_priority;
+          return modernPref(a, b);
         });
 
       const sameTopicPool = allCandidates
         .filter((c) => c.topic_id === prevTopicId)
         .sort((a, b) => {
           if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
-          return Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty);
+          const dDiff = Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty);
+          if (dDiff !== 0) return dDiff;
+          if (a.matches_weak_subskill !== b.matches_weak_subskill) return a.matches_weak_subskill ? -1 : 1;
+          return modernPref(a, b);
         });
 
-      const otherTopicPool = allCandidates
+      const gapTopicPool = allCandidates
         .filter((c) => c.topic_id !== prevTopicId)
         .sort((a, b) => {
           if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
-          const aM = Number(masteryByTopic.get(a.topic_id)?.score ?? 5);
-          const bM = Number(masteryByTopic.get(b.topic_id)?.score ?? 5);
-          return aM - bM;
+          if (Math.abs(b.topic_priority - a.topic_priority) > 0.25) return b.topic_priority - a.topic_priority;
+          const aTarget = computeTargetDifficultyForTopic(masteryByTopic.get(a.topic_id), false);
+          const bTarget = computeTargetDifficultyForTopic(masteryByTopic.get(b.topic_id), false);
+          const dDiff = Math.abs(a.difficulty - aTarget) - Math.abs(b.difficulty - bTarget);
+          if (dDiff !== 0) return dDiff;
+          if (a.matches_weak_subskill !== b.matches_weak_subskill) return a.matches_weak_subskill ? -1 : 1;
+          return modernPref(a, b);
         });
 
       const shortlist: CandidateStemSummary[] = [];
       const pickedIds = new Set<string>();
-      for (const c of sameTopicPool.slice(0, 3)) {
-        shortlist.push(c);
+      const pushCandidate = (c: (typeof allCandidates)[number] | undefined) => {
+        if (!c || pickedIds.has(c.stem_id)) return;
         pickedIds.add(c.stem_id);
-      }
+        shortlist.push({
+          stem_id: c.stem_id,
+          source_ref: c.source_ref,
+          topic_id: c.topic_id,
+          topic_name: c.topic_name,
+          difficulty: c.difficulty,
+          total_marks: c.total_marks,
+          seen_recently: c.seen_recently,
+          is_easy_win_candidate: c.is_easy_win_candidate,
+          matches_weak_subskill: c.matches_weak_subskill,
+        });
+      };
+
+      // Guarantee 2 easy-win candidates in the shortlist
+      pushCandidate(easyWinPool[0]);
+      pushCandidate(confidentEasyWinPool[0]);
+      for (const c of sameTopicPool.slice(0, 3)) pushCandidate(c);
+
       const otherTopicCounts = new Map<string, number>();
-      for (const c of otherTopicPool) {
-        if (shortlist.length >= 8) break;
+      for (const c of gapTopicPool) {
+        if (shortlist.length >= 10) break;
         const cnt = otherTopicCounts.get(c.topic_id) ?? 0;
         if (cnt >= 2) continue;
-        shortlist.push(c);
-        pickedIds.add(c.stem_id);
+        pushCandidate(c);
         otherTopicCounts.set(c.topic_id, cnt + 1);
       }
-      // Top up if fewer than 8 candidates
       for (const c of allCandidates) {
-        if (shortlist.length >= 8) break;
-        if (!pickedIds.has(c.stem_id)) {
-          shortlist.push(c);
-          pickedIds.add(c.stem_id);
-        }
+        if (shortlist.length >= 10) break;
+        pushCandidate(c);
       }
+
+      const struggled =
+        stemPerf === "taught" ||
+        (lastStemMarksMax > 0 && lastStemMarksEarned / lastStemMarksMax < 0.5);
 
       let chosenStem: { id: string; source_ref: string; prompt_text: string; total_marks: number } | null = null;
       let chosenPart: PartInfo | null = null;
-      let chosenStrategy: "retry_similar" | "transfer_harder" | "switch_weak_topic" =
-        stemPerf === "unaided" ? "transfer_harder" : stemPerf === "taught" ? "retry_similar" : "switch_weak_topic";
+      let chosenStrategy: "easy_win" | "retry_similar" | "transfer_harder" | "switch_weak_topic" =
+        struggled ? "easy_win" : stemPerf === "unaided" ? "transfer_harder" : "switch_weak_topic";
       let reasonForStudent = "";
 
       if (activeMode === "deepseek" && shortlist.length > 0) {
@@ -1212,6 +1408,7 @@ Deno.serve(async (req: Request) => {
             userId,
             sessionId: session.id,
             paper: session.paper,
+            tutorNote: typedProfile.tutor_note || "",
             lastStemSummary: {
               source_ref: prevSourceRef,
               topic_id: prevTopicId,
@@ -1227,7 +1424,7 @@ Deno.serve(async (req: Request) => {
           });
 
           if (llmChoice) {
-            const matched = allStems.find((s: { id: string }) => s.id === llmChoice.chosen_stem_id);
+            const matched = allStems.find((s) => s.id === llmChoice.chosen_stem_id);
             const matchedPart = firstPartByStem.get(llmChoice.chosen_stem_id);
             if (matched && matchedPart) {
               chosenStem = matched;
@@ -1249,16 +1446,18 @@ Deno.serve(async (req: Request) => {
           service,
           userId,
           session.paper,
-          { excludeStemIds: seenStems, targetDifficulty },
+          { excludeStemIds: seenStems, targetDifficulty: struggled ? 1 : targetDifficulty, preferEasyWin: struggled },
         );
         chosenStem = fallback.stem;
         chosenPart = fallback.firstPart;
-        reasonForStudent = stemPerf === "unaided"
-          ? "Strong unaided work — stepping up to a harder question to test transfer."
-          : stemPerf === "taught"
-          ? "Let's consolidate with a fresh question at an appropriate level."
-          : "Moving to your next recommended question based on current topic mastery.";
+        reasonForStudent = struggled
+          ? "Let's build momentum with a clean, achievable question before stepping back up."
+          : stemPerf === "unaided"
+          ? "Strong unaided work — stepping up to a harder question to test exam transfer."
+          : "Moving to your next recommended question based on your supervised-vs-practice profile.";
       }
+
+      await recordTutorSeenStem(service, userId, chosenStem.id);
 
       const isTransfer = chosenStrategy === "retry_similar" || chosenStrategy === "transfer_harder";
       const chosenTopicName = topicNameById.get(chosenPart.topic_id) ?? "";
