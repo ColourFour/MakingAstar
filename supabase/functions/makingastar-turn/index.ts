@@ -336,54 +336,38 @@ function formatPartLabelsList(labels: string[]): string {
   return `${labels.slice(0, -1).map((l) => `**${l}**`).join(", ")}, and **${labels[labels.length - 1]}**`;
 }
 
+const MARK_SCHEME_BUCKET = "makingastar-mark-schemes";
+
+// deno-lint-ignore no-explicit-any
+async function signMarkSchemePath(service: any, storagePath: string | null | undefined): Promise<string | null> {
+  if (!storagePath) return null;
+  const { data, error } = await service.storage
+    .from(MARK_SCHEME_BUCKET)
+    .createSignedUrl(storagePath, 3600);
+  if (error || !data?.signedUrl) return null;
+  return data.signedUrl as string;
+}
+
 function buildPngOnlyOpeningReply(params: {
-  sourceRef: string;
+  topicName: string;
   parts: { part_label: string; marks: number }[];
   reasonForStudent?: string;
 }): string {
-  const { sourceRef, parts, reasonForStudent } = params;
-  const totalMarks = parts.reduce((sum, p) => sum + Number(p.marks || 0), 0);
-  const marksPhrase = `${totalMarks} mark${totalMarks === 1 ? "" : "s"}${parts.length > 1 ? " total" : ""}`;
-  const labels = parts.map((p) => p.part_label).filter(Boolean);
+  const { topicName, parts, reasonForStudent } = params;
+  const cleanTopic = (topicName || "this topic").trim();
+  const labels = parts
+    .map((p) => p.part_label)
+    .filter((l) => Boolean(l) && l.toLowerCase() !== "main");
 
   const intro = reasonForStudent ? `${reasonForStudent.trim()}\n\n` : "";
-  if (parts.length > 1) {
-    return (
-      `${intro}**${sourceRef}** (${marksPhrase}).\n\n` +
-      `Enter your working for all parts below — label each part clearly (${formatPartLabelsList(labels)}).`
-    );
+  const lead = reasonForStudent
+    ? `Let's work on **${cleanTopic}**.`
+    : `Let's start with **${cleanTopic}**.`;
+
+  if (parts.length > 1 && labels.length > 1) {
+    return `${intro}${lead} Enter your working for all parts below (${formatPartLabelsList(labels)}).`;
   }
-  return `${intro}**${sourceRef}** (${marksPhrase}).\n\nShow your working below.`;
-}
-
-function formatFallbackMarkSchemeAndSolution(
-  partsWithSecrets: StemPartWithSecret[],
-  includeSolution: boolean,
-): { markSchemeMd: string; workedSolutionMd: string } {
-  const msLines: string[] = [];
-  const solLines: string[] = [];
-
-  for (const p of partsWithSecrets) {
-    const header = partsWithSecrets.length > 1 ? `**Part ${p.part_label}** (${p.marks} marks)` : `**Mark Scheme** (${p.marks} marks)`;
-    msLines.push(header);
-    const items = Array.isArray(p.mark_scheme) ? p.mark_scheme : [];
-    if (items.length > 0) {
-      for (const item of items) {
-        msLines.push(`• **${item.code || "M1"}**: ${item.criterion || ""}`);
-      }
-    } else if (p.final_answer) {
-      msLines.push(`• Final answer: ${p.final_answer}`);
-    }
-    if (includeSolution) {
-      const solHeader = partsWithSecrets.length > 1 ? `**Part ${p.part_label}:**` : "";
-      solLines.push(solHeader ? `${solHeader}\n${p.worked_solution || p.final_answer}` : (p.worked_solution || p.final_answer));
-    }
-  }
-
-  return {
-    markSchemeMd: msLines.join("\n"),
-    workedSolutionMd: solLines.join("\n\n"),
-  };
+  return `${intro}${lead}`;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -451,7 +435,7 @@ async function createNewSessionWithOpeningTurn(
   if (sessErr) throw new Error(`Failed to create session: ${sessErr.message}`);
 
   const openingReply = buildPngOnlyOpeningReply({
-    sourceRef: stem.source_ref,
+    topicName: topicRow?.name ?? `${paper} Practice`,
     parts: stemParts,
   });
 
@@ -868,7 +852,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: allSecretsData, error: allSecretsErr } = await service
         .from("question_part_secrets")
-        .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens")
+        .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens, mark_scheme_image_url")
         .in("part_id", parts.map((p) => p.id));
 
       if (allSecretsErr || !allSecretsData || allSecretsData.length === 0) {
@@ -895,8 +879,11 @@ Deno.serve(async (req: Request) => {
           final_answer: s?.final_answer ?? "",
           worked_solution: s?.worked_solution ?? "",
           forbidden_tokens: Array.isArray(s?.forbidden_tokens) ? s!.forbidden_tokens : [],
+          mark_scheme_image_url: s?.mark_scheme_image_url ?? null,
         };
       });
+      const stemMsImagePath =
+        allPartsWithSecrets.find((p) => p.mark_scheme_image_url)?.mark_scheme_image_url ?? null;
       const totalStemMarks =
         allPartsWithSecrets.reduce((sum, p) => sum + Number(p.marks || 0), 0) || currentPart.marks;
       const allForbiddenTokens = allPartsWithSecrets.flatMap((p) => [
@@ -1081,48 +1068,42 @@ Deno.serve(async (req: Request) => {
       let extraPromptTokens = 0;
       let extraCompletionTokens = 0;
       let extraCostMicroRmb = 0;
+      let unlockedMsPath: string | null = null;
+      let unlockedMsSignedUrl: string | null = null;
 
-      // Auto-attach clean LaTeX official mark scheme on correct final answer OR Hint 3 reveal
+      // Unlock official Mark Scheme PNG on correct answer OR Hint 3 reveal.
+      // For Hint 3 reveal, also generate DeepSeek's clean step-by-step LaTeX explanation (never raw OCR).
       if (graded.verdict === "correct" || transition.shouldRevealWorkedSolution) {
-        const mode: "correct" | "reveal" = graded.verdict === "correct" ? "correct" : "reveal";
-        let markSchemeMd = "";
-        let workedSolutionMd = "";
-        if (activeMode === "deepseek") {
-          try {
-            const expl = await generateWorkedExplanationWithDeepSeek({
-              service,
-              apiKey: deepseekApiKey,
-              userId,
-              sessionId: session.id,
-              sourceRef: stemRes.data.source_ref,
-              stemPrompt: stemRes.data.prompt_text,
-              partsWithSecrets: allPartsWithSecrets,
-              studentLastAttempt: rawMessage,
-              mode,
-            });
-            if (expl) {
-              markSchemeMd = expl.mark_scheme_markdown;
-              workedSolutionMd = expl.worked_solution_markdown;
-              extraPromptTokens += expl.prompt_tokens;
-              extraCompletionTokens += expl.completion_tokens;
-              extraCostMicroRmb += expl.cost_micro_rmb;
-            }
-          } catch {
-            // Fall back cleanly so grading response still delivers official mark scheme
-          }
-        }
-        if (!markSchemeMd) {
-          const fb = formatFallbackMarkSchemeAndSolution(
-            allPartsWithSecrets,
-            transition.shouldRevealWorkedSolution,
-          );
-          markSchemeMd = fb.markSchemeMd;
-          workedSolutionMd = fb.workedSolutionMd;
-        }
+        unlockedMsPath = stemMsImagePath;
+        unlockedMsSignedUrl = await signMarkSchemePath(service, unlockedMsPath);
 
-        tutorReply += `\n\n**Official Mark Scheme (${stemRes.data.source_ref}):**\n${markSchemeMd}`;
-        if (transition.shouldRevealWorkedSolution && workedSolutionMd) {
-          tutorReply += `\n\n**Step-by-Step Explanation:**\n${workedSolutionMd}`;
+        if (transition.shouldRevealWorkedSolution) {
+          let workedSolutionMd = "";
+          if (activeMode === "deepseek") {
+            try {
+              const expl = await generateWorkedExplanationWithDeepSeek({
+                service,
+                apiKey: deepseekApiKey,
+                userId,
+                sessionId: session.id,
+                sourceRef: stemRes.data.source_ref,
+                stemPrompt: stemRes.data.prompt_text,
+                partsWithSecrets: allPartsWithSecrets,
+                studentLastAttempt: rawMessage,
+              });
+              if (expl) {
+                workedSolutionMd = expl.worked_solution_markdown;
+                extraPromptTokens += expl.prompt_tokens;
+                extraCompletionTokens += expl.completion_tokens;
+                extraCostMicroRmb += expl.cost_micro_rmb;
+              }
+            } catch {
+              // Keep official mark-scheme PNG visible even if explanation call errors
+            }
+          }
+          if (workedSolutionMd) {
+            tutorReply += `\n\n**Step-by-Step Explanation:**\n${workedSolutionMd}`;
+          }
         }
       }
 
@@ -1208,6 +1189,7 @@ Deno.serve(async (req: Request) => {
           hint_level_given: transition.hintLevelGiven,
           is_flagged: false,
           leak_detected: leakDetected,
+          mark_scheme_image_path: unlockedMsPath,
           prompt_tokens: graded.prompt_tokens + extraPromptTokens,
           completion_tokens: graded.completion_tokens + extraCompletionTokens,
           cost_micro_rmb: graded.cost_micro_rmb + extraCostMicroRmb,
@@ -1233,6 +1215,7 @@ Deno.serve(async (req: Request) => {
         session: updatedSession,
         mastery_update: masteryUpdate,
         cache_hit_tokens: cacheHitTokens,
+        mark_scheme_signed_url: unlockedMsSignedUrl,
         profile: { ...typedProfile, effective_strike_count: effectiveStrikes },
       });
     }
@@ -1302,7 +1285,7 @@ Deno.serve(async (req: Request) => {
 
       const { data: allSecretsData, error: secErr } = await service
         .from("question_part_secrets")
-        .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens")
+        .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens, mark_scheme_image_url")
         .in("part_id", parts.map((p) => p.id));
 
       if (secErr || !allSecretsData || allSecretsData.length === 0) {
@@ -1326,13 +1309,15 @@ Deno.serve(async (req: Request) => {
           final_answer: s?.final_answer ?? "",
           worked_solution: s?.worked_solution ?? "",
           forbidden_tokens: Array.isArray(s?.forbidden_tokens) ? s!.forbidden_tokens : [],
+          mark_scheme_image_url: s?.mark_scheme_image_url ?? null,
         };
       });
+      const stemMsImagePath =
+        allPartsWithSecrets.find((p) => p.mark_scheme_image_url)?.mark_scheme_image_url ?? null;
       const totalStemMarks =
         allPartsWithSecrets.reduce((sum, p) => sum + Number(p.marks || 0), 0) || currentPart.marks;
       const lastStudentAttempt = String(lastStudentTurnRes.data?.student_message ?? "");
 
-      let markSchemeMd = "";
       let workedSolutionMd = "";
       let promptTokens = 0;
       let completionTokens = 0;
@@ -1349,10 +1334,8 @@ Deno.serve(async (req: Request) => {
             stemPrompt: stemRes.data.prompt_text,
             partsWithSecrets: allPartsWithSecrets,
             studentLastAttempt: lastStudentAttempt,
-            mode: "reveal",
           });
           if (expl) {
-            markSchemeMd = expl.mark_scheme_markdown;
             workedSolutionMd = expl.worked_solution_markdown;
             promptTokens = expl.prompt_tokens;
             completionTokens = expl.completion_tokens;
@@ -1362,20 +1345,15 @@ Deno.serve(async (req: Request) => {
           if (err instanceof BudgetCapError) {
             return jsonResponse({ error: err.message, code: "BUDGET_CAP_REACHED" }, 503);
           }
-          // Fall back to formatted official mark scheme on transient error
+          // Keep official mark-scheme PNG visible even if explanation call errors
         }
       }
 
-      if (!markSchemeMd) {
-        const fb = formatFallbackMarkSchemeAndSolution(allPartsWithSecrets, true);
-        markSchemeMd = fb.markSchemeMd;
-        workedSolutionMd = fb.workedSolutionMd;
-      }
+      const unlockedMsSignedUrl = await signMarkSchemePath(service, stemMsImagePath);
 
-      const tutorReply =
-        `**Official Mark Scheme (${stemRes.data.source_ref}):**\n${markSchemeMd}\n\n` +
-        `**Step-by-Step Explanation:**\n${workedSolutionMd}\n\n` +
-        `---\nTake a moment to review the key steps above. Click **Next Question** below whenever you're ready — your tutor will pick a confidence-building follow-up.`;
+      const tutorReply = workedSolutionMd
+        ? `**Step-by-Step Explanation:**\n${workedSolutionMd}\n\n---\nTake a moment to review the official mark scheme and key steps above. Click **Next Question** below whenever you're ready.`
+        : `Review the official mark scheme above. Click **Next Question** below whenever you're ready — your tutor will pick a confidence-building follow-up.`;
 
       const masteryUpdate = await updateMasteryAndErrors(service, {
         userId,
@@ -1436,6 +1414,7 @@ Deno.serve(async (req: Request) => {
           hint_level_given: 0,
           is_flagged: false,
           leak_detected: false,
+          mark_scheme_image_path: stemMsImagePath,
           prompt_tokens: promptTokens,
           completion_tokens: completionTokens,
           cost_micro_rmb: costMicroRmb,
@@ -1453,8 +1432,54 @@ Deno.serve(async (req: Request) => {
         turn: insertedTurn,
         session: updatedSession,
         mastery_update: masteryUpdate,
+        mark_scheme_signed_url: unlockedMsSignedUrl,
         profile: typedProfile,
       });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 3c: sign_mark_schemes (Re-sign already-unlocked mark-scheme PNGs for this student's session)
+    // ------------------------------------------------------------------------
+    if (action === "sign_mark_schemes") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      if (!sessionId) {
+        return jsonResponse({ error: "session_id is required" }, 400);
+      }
+
+      const { data: unlockedRows, error: uErr } = await service
+        .from("turns")
+        .select("mark_scheme_image_path")
+        .eq("session_id", sessionId)
+        .eq("user_id", userId)
+        .not("mark_scheme_image_path", "is", null);
+
+      if (uErr) {
+        return jsonResponse({ error: `Failed to load mark schemes: ${uErr.message}` }, 500);
+      }
+
+      const uniquePaths = [
+        ...new Set(
+          (unlockedRows || [])
+            .map((r: { mark_scheme_image_path: string | null }) => r.mark_scheme_image_path)
+            .filter((p: string | null): p is string => Boolean(p)),
+        ),
+      ];
+
+      const urls: Record<string, string> = {};
+      if (uniquePaths.length > 0) {
+        const { data: signedList, error: signErr } = await service.storage
+          .from(MARK_SCHEME_BUCKET)
+          .createSignedUrls(uniquePaths, 3600);
+        if (!signErr && Array.isArray(signedList)) {
+          for (const item of signedList) {
+            if (item?.path && item?.signedUrl) {
+              urls[item.path] = item.signedUrl;
+            }
+          }
+        }
+      }
+
+      return jsonResponse({ ok: true, urls });
     }
 
     // ------------------------------------------------------------------------
@@ -1845,7 +1870,7 @@ Deno.serve(async (req: Request) => {
       }
 
       const openingReply = buildPngOnlyOpeningReply({
-        sourceRef: chosenStem.source_ref,
+        topicName: chosenTopicName || `${session.paper} Practice`,
         parts: chosenStemParts,
         reasonForStudent,
       });

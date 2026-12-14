@@ -19,6 +19,7 @@ export interface PartSecret {
   final_answer: string;
   worked_solution: string;
   forbidden_tokens: string[];
+  mark_scheme_image_url?: string | null;
 }
 
 export interface PartInfo {
@@ -55,6 +56,7 @@ export interface StemPartWithSecret {
   final_answer: string;
   worked_solution: string;
   forbidden_tokens: string[];
+  mark_scheme_image_url?: string | null;
 }
 
 export interface GraderInput {

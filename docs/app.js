@@ -242,6 +242,9 @@
     activeTurns: [],
     activeStem: null,
     activeParts: [],
+    stemsById: {},
+    partsByStemId: {},
+    signedMarkSchemes: {},
     onboardingRatings: {},
     sending: false,
     pendingRequest: null, // { kind: "send"|"reveal"|"next"|"start"|"end", studentMessage?: string, stepIdx: number }
@@ -312,7 +315,15 @@
   }
 
   function renderMath(container) {
-    if (!container || typeof window.renderMathInElement !== "function") return;
+    if (!container) return;
+    if (typeof window.renderMathInElement !== "function") {
+      setTimeout(() => {
+        if (typeof window.renderMathInElement === "function") {
+          renderMath(container);
+        }
+      }, 250);
+      return;
+    }
     try {
       window.renderMathInElement(container, {
         delimiters: [
@@ -322,6 +333,7 @@
           { left: "\\(", right: "\\)", display: false },
         ],
         throwOnError: false,
+        strict: false,
       });
     } catch (_err) {
       // Keep raw text readable if malformed LaTeX is typed mid-edit
@@ -550,7 +562,7 @@
   function getActivePartLabels() {
     return (state.activeParts || [])
       .map((p) => (p.part_label || "").trim())
-      .filter(Boolean);
+      .filter((l) => Boolean(l) && l.toLowerCase() !== "main");
   }
 
   function syncComposerPlaceholder() {
@@ -774,37 +786,65 @@
     els.stagePill.textContent = stageLabel(session.stage);
     els.stagePill.classList.remove("hidden");
 
-    const turnsReq = supabaseClient
+    const { data: turnsData, error: turnsErr } = await supabaseClient
       .from("turns")
       .select("*")
       .eq("session_id", sessionId)
       .order("turn_index", { ascending: true });
 
-    const stemReq = session.current_stem_id
-      ? supabaseClient
-          .from("question_stems")
-          .select("*")
-          .eq("id", session.current_stem_id)
-          .maybeSingle()
-      : Promise.resolve({ data: null, error: null });
-
-    const partsReq = session.current_stem_id
-      ? supabaseClient
-          .from("question_parts")
-          .select("id, stem_id, part_label, part_order, topic_id, prompt_text, part_image_url, difficulty, marks")
-          .eq("stem_id", session.current_stem_id)
-          .order("part_order", { ascending: true })
-      : Promise.resolve({ data: [], error: null });
-
-    const [turnsRes, stemRes, partsRes] = await Promise.all([turnsReq, stemReq, partsReq]);
-    if (turnsRes.error) {
-      showBanner("danger", `Could not load messages: ${turnsRes.error.message}`);
+    if (turnsErr) {
+      showBanner("danger", `Could not load messages: ${turnsErr.message}`);
       return;
     }
 
-    state.activeTurns = turnsRes.data || [];
-    state.activeStem = stemRes.data || null;
-    state.activeParts = partsRes.data || [];
+    const turns = turnsData || [];
+    const stemIdSet = new Set();
+    const neededMsPaths = new Set();
+    if (session.current_stem_id) stemIdSet.add(session.current_stem_id);
+    for (const t of turns) {
+      if (t.stem_id) stemIdSet.add(t.stem_id);
+      if (t.mark_scheme_image_path && !state.signedMarkSchemes[t.mark_scheme_image_path]) {
+        neededMsPaths.add(t.mark_scheme_image_path);
+      }
+    }
+    const stemIds = [...stemIdSet];
+
+    const stemsReq = stemIds.length
+      ? supabaseClient.from("question_stems").select("*").in("id", stemIds)
+      : Promise.resolve({ data: [], error: null });
+
+    const partsReq = stemIds.length
+      ? supabaseClient
+          .from("question_parts")
+          .select("id, stem_id, part_label, part_order, topic_id, prompt_text, part_image_url, difficulty, marks")
+          .in("stem_id", stemIds)
+          .order("part_order", { ascending: true })
+      : Promise.resolve({ data: [], error: null });
+
+    const signReq = neededMsPaths.size
+      ? invokeTutorFunction({ action: "sign_mark_schemes", session_id: sessionId }).catch(() => null)
+      : Promise.resolve(null);
+
+    const [stemsRes, partsRes, signRes] = await Promise.all([stemsReq, partsReq, signReq]);
+
+    const stemsById = {};
+    for (const s of stemsRes.data || []) stemsById[s.id] = s;
+
+    const partsByStemId = {};
+    for (const p of partsRes.data || []) {
+      if (!partsByStemId[p.stem_id]) partsByStemId[p.stem_id] = [];
+      partsByStemId[p.stem_id].push(p);
+    }
+
+    if (signRes?.urls && typeof signRes.urls === "object") {
+      Object.assign(state.signedMarkSchemes, signRes.urls);
+    }
+
+    state.activeTurns = turns;
+    state.stemsById = stemsById;
+    state.partsByStemId = partsByStemId;
+    state.activeStem = session.current_stem_id ? stemsById[session.current_stem_id] || null : null;
+    state.activeParts = session.current_stem_id ? partsByStemId[session.current_stem_id] || [] : [];
     syncComposerPlaceholder();
     renderThread();
     syncComposerLockState();
@@ -916,41 +956,49 @@
     els.onboardingOverlay.classList.remove("hidden");
   }
 
-  function renderQuestionCard(session) {
-    if (!state.activeStem) return "";
+  function renderQuestionCardForStem(stem, parts, session, isCurrentStem) {
+    if (!stem) return "";
 
     const priorByLabel = new Map();
-    if (Array.isArray(session.prior_part_context)) {
+    if (isCurrentStem && Array.isArray(session.prior_part_context)) {
       for (const item of session.prior_part_context) {
         if (item?.part_label) priorByLabel.set(item.part_label, item.outcome);
       }
     }
 
-    const totalMarks = state.activeParts.reduce((sum, p) => sum + Number(p.marks || 0), 0);
-    const partsHtml = state.activeParts
-      .map((p) => {
-        const outcome = priorByLabel.get(p.part_label);
-        if (outcome === "correct") {
-          return `<span class="pill good">${escapeHtml(p.part_label)} ✓ ${p.marks}m</span>`;
-        }
-        if (outcome === "taught") {
-          return `<span class="pill warn">${escapeHtml(p.part_label)} Mark Scheme</span>`;
-        }
-        return `<span class="pill accent">${escapeHtml(p.part_label)} · ${p.marks}m</span>`;
-      })
-      .join("");
+    const totalMarks =
+      (parts || []).reduce((sum, p) => sum + Number(p.marks || 0), 0) || Number(stem.total_marks || 0);
+    const isSingleMain =
+      parts.length === 1 && String(parts[0].part_label || "").trim().toLowerCase() === "main";
 
-    const totalPill =
-      state.activeParts.length > 1
-        ? `<span class="pill">${totalMarks}m total</span>`
-        : "";
+    let pillsHtml = "";
+    if (isSingleMain || parts.length <= 1) {
+      const outcome = parts[0] ? priorByLabel.get(parts[0].part_label) : null;
+      const cls = outcome === "correct" ? "good" : outcome === "taught" ? "warn" : "accent";
+      const suffix = outcome === "correct" ? " ✓" : "";
+      pillsHtml = `<span class="pill ${cls}">${totalMarks} mark${totalMarks === 1 ? "" : "s"}${suffix}</span>`;
+    } else {
+      const partPills = parts
+        .map((p) => {
+          const outcome = priorByLabel.get(p.part_label);
+          if (outcome === "correct") {
+            return `<span class="pill good">${escapeHtml(p.part_label)} ✓ ${p.marks}m</span>`;
+          }
+          if (outcome === "taught") {
+            return `<span class="pill warn">${escapeHtml(p.part_label)} · ${p.marks}m</span>`;
+          }
+          return `<span class="pill accent">${escapeHtml(p.part_label)} · ${p.marks}m</span>`;
+        })
+        .join("");
+      pillsHtml = `${partPills}<span class="pill">${totalMarks}m total</span>`;
+    }
 
-    const imgHtml = state.activeStem.question_image_url
+    const imgHtml = stem.question_image_url
       ? `
         <div class="question-img-frame">
           <img
-            src="${escapeHtml(state.activeStem.question_image_url)}"
-            alt="Past-paper question ${escapeHtml(state.activeStem.source_ref)}"
+            src="${escapeHtml(stem.question_image_url)}"
+            alt="Past-paper question ${escapeHtml(stem.source_ref)}"
             class="zoomable-img"
           />
         </div>
@@ -958,33 +1006,56 @@
       : "";
 
     const diagramHtml =
-      state.activeStem.diagram_url && state.activeStem.diagram_url !== state.activeStem.question_image_url
+      stem.diagram_url && stem.diagram_url !== stem.question_image_url
         ? `
           <div class="question-img-frame">
             <img
-              src="${escapeHtml(state.activeStem.diagram_url)}"
-              alt="Diagram for ${escapeHtml(state.activeStem.source_ref)}"
+              src="${escapeHtml(stem.diagram_url)}"
+              alt="Diagram for ${escapeHtml(stem.source_ref)}"
               class="zoomable-img"
             />
           </div>
         `
         : "";
 
-    // PNG-only display whenever question_image_url exists (avoid OCR artifacts)
+    // PNG-only display whenever question_image_url exists (never show OCR text)
     const textFallback =
-      !state.activeStem.question_image_url && state.activeStem.prompt_text
-        ? `<div class="question-text-fallback">${formatPlainToHtml(state.activeStem.prompt_text)}</div>`
+      !stem.question_image_url && stem.prompt_text
+        ? `<div class="question-text-fallback">${formatPlainToHtml(stem.prompt_text)}</div>`
         : "";
 
     return `
       <article class="question-card">
         <div class="question-meta">
-          <span class="question-ref">${escapeHtml(state.activeStem.paper)} · ${escapeHtml(state.activeStem.source_ref)}</span>
-          <div class="part-pills">${partsHtml}${totalPill}</div>
+          <span class="question-ref">${escapeHtml(stem.paper)} · ${escapeHtml(stem.source_ref)}</span>
+          <div class="part-pills">${pillsHtml}</div>
         </div>
         ${imgHtml}
         ${diagramHtml}
         ${textFallback}
+      </article>
+    `;
+  }
+
+  function renderMarkSchemePngCard(turn) {
+    if (!turn.mark_scheme_image_path) return "";
+    const signedUrl = state.signedMarkSchemes[turn.mark_scheme_image_path];
+    if (!signedUrl) return "";
+    const stem = turn.stem_id ? state.stemsById[turn.stem_id] : null;
+    const refLabel = stem?.source_ref ? `Official Mark Scheme · ${stem.source_ref}` : "Official Mark Scheme";
+    return `
+      <article class="mark-scheme-card">
+        <div class="question-meta">
+          <span class="question-ref">${escapeHtml(refLabel)}</span>
+          <span class="pill good">Official CAIE Mark Scheme</span>
+        </div>
+        <div class="question-img-frame">
+          <img
+            src="${escapeHtml(signedUrl)}"
+            alt="${escapeHtml(refLabel)}"
+            class="zoomable-img"
+          />
+        </div>
       </article>
     `;
   }
@@ -1023,17 +1094,42 @@
     }
 
     const blocks = [];
-    const qCard = renderQuestionCard(session);
-    if (qCard) blocks.push(qCard);
+    let lastRenderedStemId = null;
+
+    if (state.activeTurns.length === 0 && state.activeStem) {
+      blocks.push(renderQuestionCardForStem(state.activeStem, state.activeParts, session, true));
+      lastRenderedStemId = state.activeStem.id;
+    }
 
     for (const turn of state.activeTurns) {
+      // Render each question's PNG card inline right where that question starts in the thread!
+      if (turn.stem_id && turn.stem_id !== lastRenderedStemId) {
+        const stem = state.stemsById[turn.stem_id];
+        const parts = state.partsByStemId[turn.stem_id] || [];
+        if (stem) {
+          blocks.push(
+            renderQuestionCardForStem(stem, parts, session, stem.id === session.current_stem_id)
+          );
+          lastRenderedStemId = turn.stem_id;
+        }
+      }
+
       if (turn.student_message) {
-        const formattedStudent = autoFormatStudentMath(turn.student_message);
-        blocks.push(`
-          <div class="msg-row student">
-            <div class="msg-bubble">${formatPlainToHtml(formattedStudent)}</div>
-          </div>
-        `);
+        if (turn.student_message.startsWith("[") && turn.student_message.endsWith("]")) {
+          const cleanLabel = turn.student_message.slice(1, -1);
+          blocks.push(`
+            <div class="msg-row student">
+              <span class="msg-action-chip">${escapeHtml(cleanLabel)}</span>
+            </div>
+          `);
+        } else {
+          const formattedStudent = autoFormatStudentMath(turn.student_message);
+          blocks.push(`
+            <div class="msg-row student">
+              <div class="msg-bubble">${formatPlainToHtml(formattedStudent)}</div>
+            </div>
+          `);
+        }
       }
 
       const markPills = Array.isArray(turn.marks_breakdown)
@@ -1046,15 +1142,25 @@
             .join("")
         : "";
 
+      const msCardHtml = renderMarkSchemePngCard(turn);
+      const isExplanationTurn = turn.stage_after === "teach" || Boolean(msCardHtml);
+      const bubbleClass = isExplanationTurn ? "msg-bubble explanation-box" : "msg-bubble";
+
       blocks.push(`
         <div class="msg-row tutor">
-          <div class="msg-bubble">${formatPlainToHtml(turn.tutor_reply)}</div>
+          ${msCardHtml}
+          <div class="${bubbleClass}">${formatPlainToHtml(turn.tutor_reply)}</div>
           <div class="msg-meta">
             <span>${escapeHtml(stageLabel(turn.stage_after))}</span>
             ${markPills}
           </div>
         </div>
       `);
+    }
+
+    // Fallback: if session's current_stem_id wasn't seen in turns yet, show it now
+    if (session.current_stem_id && session.current_stem_id !== lastRenderedStemId && state.activeStem) {
+      blocks.push(renderQuestionCardForStem(state.activeStem, state.activeParts, session, true));
     }
 
     // Optimistic student reply + spinning A* parsing indicator while request is in flight
@@ -1235,6 +1341,9 @@
       });
       stopPending();
       showBanner(null, "");
+      if (res?.mark_scheme_signed_url && res?.turn?.mark_scheme_image_path) {
+        state.signedMarkSchemes[res.turn.mark_scheme_image_path] = res.mark_scheme_signed_url;
+      }
       if (res?.profile) {
         state.profile = { ...state.profile, ...res.profile };
       }
@@ -1321,6 +1430,9 @@
         message: text,
       });
       stopPending();
+      if (res?.mark_scheme_signed_url && res?.turn?.mark_scheme_image_path) {
+        state.signedMarkSchemes[res.turn.mark_scheme_image_path] = res.mark_scheme_signed_url;
+      }
       if (res?.profile) {
         state.profile = { ...state.profile, ...res.profile };
       }
@@ -1673,6 +1785,9 @@
     state.profile = null;
     state.sessions = [];
     state.activeSessionId = null;
+    state.stemsById = {};
+    state.partsByStemId = {};
+    state.signedMarkSchemes = {};
     stopPending();
     stopComposerSnow();
     if (state.cooldownTimer) clearInterval(state.cooldownTimer);

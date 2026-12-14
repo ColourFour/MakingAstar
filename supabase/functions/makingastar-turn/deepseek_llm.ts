@@ -93,8 +93,9 @@ HINTING, LATEX & ANTI-LEAK RULES (CRITICAL):
    - If next hint level is 3: show one concrete intermediate setup step (Hint 3), stopping well before the final answer.
    - If next stage is "teach" (current_hint_level >= 3 and still not correct): write one brief encouraging sentence transitioning to the worked solution (the server will append the mark scheme and full LaTeX explanation).
 2. NEVER reveal final_answer or any forbidden_tokens for any UNEARNED part in feedback_text OR inside marks_breakdown[].reason unless verdict is "correct". For unearned marks, write a generic non-spoiler reason like "Final answer not yet reached" or "Simplification incomplete".
-3. ALWAYS write ALL mathematical expressions, equations, fractions (\frac{a}{b}), roots (\sqrt{x}), powers, derivatives (\frac{\mathrm{d}y}{\mathrm{d}x}), and integrals in clean KaTeX-compatible LaTeX ($...$ inline, $$...$$ on its own line for key equations). NEVER copy raw OCR glitches (like "factor^{(1)/(2)}") or plain ASCII math (like "x^1/2").
-4. Keep feedback_text concise (2-6 sentences), supportive, and mathematically crystal clear.
+3. NEVER restate, copy, or transcribe the question text or raw mark-scheme bullets — the student already sees the official past-paper question image (and sees the official mark-scheme image when unlocked).
+4. ALWAYS write ALL mathematical expressions, equations, fractions (\\frac{a}{b}), roots (\\sqrt{x}), powers, derivatives (\\frac{\\mathrm{d}y}{\\mathrm{d}x}), and integrals (\\int) in clean KaTeX-compatible LaTeX ($...$ inline, $$...$$ on its own line for key equations). Because your response is JSON, escape every LaTeX backslash (\\\\frac, \\\\sqrt, \\\\theta, \\\\int, \\\\mathrm{d}x). NEVER copy raw OCR glitches (like "factor^{(1)/(2)}") or plain ASCII math (like "x^1/2").
+5. Keep feedback_text concise (2-5 sentences), supportive, and mathematically crystal clear.
 
 OUTPUT FORMAT:
 Respond with ONLY a single JSON object (no markdown fences, no extra prose) matching this exact schema:
@@ -158,25 +159,27 @@ export const DeepSeekGradeSchema = z.object({
   feedback_text: z.string().trim().min(1).max(2000),
 });
 
-export const STATIC_EXPLAINER_SYSTEM_PROMPT = `You are a Cambridge International AS & A Level Mathematics (CAIE 9709, P1 & P3) teacher writing a crystal-clear worked solution and mark-scheme walkthrough after a student has attempted a past-paper question.
+export const STATIC_EXPLAINER_SYSTEM_PROMPT = `You are a Cambridge International AS & A Level Mathematics (CAIE 9709, P1 & P3) teacher writing a crystal-clear step-by-step worked explanation after a student has attempted a past-paper question.
 
 RULES:
-1. Present BOTH:
-   - A clean, faithful summary of the official CAIE mark scheme (M1, A1, B1, FT marks for each part) with OCR typos cleaned up into proper LaTeX math (never alter Cambridge's mark codes or mathematical meaning).
-   - A clear step-by-step worked solution in clean KaTeX-compatible LaTeX ($...$ inline, $$...$$ display equations on their own lines) that briefly connects to what the student tried (if provided) and highlights the exact key step so they understand why it works.
-2. ALWAYS format every fraction (\frac{a}{b}), root (\sqrt{x}), exponent, derivative (\frac{\mathrm{d}y}{\mathrm{d}x}), integral, and vector in proper LaTeX. NEVER output raw OCR text like "factor^{(1)/(2)}" or "x^1/2".
-3. Keep explanations encouraging, concise, and mathematically rigorous.
+1. The student is ALREADY shown the official question image AND the official Cambridge mark-scheme image.
+   - Do NOT restate or transcribe the question prompt.
+   - Do NOT reproduce or retype the raw mark-scheme table or [M1]/[B1]/[A1] OCR bullets.
+2. Write ONLY a clear, well-structured step-by-step worked solution in clean KaTeX-compatible LaTeX ($...$ inline, $$...$$ on its own line for key equations):
+   - Briefly connect to what the student tried (if provided) and explain each mathematical transition clearly.
+   - Label steps cleanly by part (e.g., **Part (a)**, **Part (b)**) if the question has multiple parts; otherwise use numbered steps (**Step 1**, **Step 2**, ...).
+   - End with a short 1-sentence takeaway on the key exam technique.
+3. ALWAYS format every fraction (\\frac{a}{b}), root (\\sqrt{x}), exponent, derivative (\\frac{\\mathrm{d}y}{\\mathrm{d}x}), integral (\\int), trig function (\\sin, \\cos, \\tan), and vector in proper KaTeX LaTeX. NEVER copy raw OCR artifacts (like "(1)/(2)x^{-1}_{2}" or "cos(3x x)").
+4. CRITICAL JSON RULE: Because your response is a JSON object, double EVERY backslash inside JSON strings (for example write "\\\\frac{1}{2}", "\\\\sqrt{x}", "\\\\theta", "\\\\int", "\\\\mathrm{d}x").
 
 OUTPUT FORMAT:
 Respond with ONLY a single JSON object (no markdown fences):
 {
-  "mark_scheme_markdown": "Clean markdown list of official mark-scheme steps per part with LaTeX",
   "worked_solution_markdown": "Clean step-by-step LaTeX worked solution and brief takeaway for the student"
 }`;
 
 const WorkedExplanationSchema = z.object({
-  mark_scheme_markdown: z.string().trim().min(1).max(3000),
-  worked_solution_markdown: z.string().trim().min(1).max(4000),
+  worked_solution_markdown: z.string().trim().min(1).max(4500),
 });
 
 export const NextQuestionDecisionSchema = z.object({
@@ -332,6 +335,43 @@ function buildSafeNoLeakFallbackHint(input: GraderInput, targetHintLevel: number
   return `You're close on part ${partLabel}. Re-check your intermediate algebraic manipulation line by line — make sure you applied every condition from the stem (signs, powers, or domain) and write your next step below.`;
 }
 
+function repairControlCharLatexInString(s: string): string {
+  // Recover accidental single-escaped JSON control chars that were meant to be LaTeX commands
+  // NOTE: use \x08 for literal ASCII backspace (never \b, which is regex word boundary!)
+  return s
+    .replace(/\f(rac|orall)/g, "\\f$1")
+    .replace(/\t(heta|imes|ext|an|o\b|frac|riangle|au)/g, "\\t$1")
+    .replace(/\x08(egin|eta|inom|ig|ar|oldsymbol|matrix)/g, "\\b$1")
+    .replace(/\r(ight|ho|angle)/g, "\\r$1");
+}
+
+function deepRepairLatexStrings(val: unknown): unknown {
+  if (typeof val === "string") return repairControlCharLatexInString(val);
+  if (Array.isArray(val)) return val.map(deepRepairLatexStrings);
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      out[k] = deepRepairLatexStrings(v);
+    }
+    return out;
+  }
+  return val;
+}
+
+function parseJsonWithLatexRepair(content: string): unknown {
+  try {
+    return deepRepairLatexStrings(JSON.parse(content));
+  } catch {
+    // Strip markdown fences if any and double lone backslashes before non-JSON-escape chars
+    const stripped = content
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/, "");
+    const repaired = stripped.replace(/\\(?!["\\/bfnrtu])/g, "\\\\");
+    return deepRepairLatexStrings(JSON.parse(repaired));
+  }
+}
+
 async function callDeepSeekJson<T>(
   // deno-lint-ignore no-explicit-any
   service: any,
@@ -409,7 +449,7 @@ async function callDeepSeekJson<T>(
 
     let rawJson: unknown;
     try {
-      rawJson = JSON.parse(content);
+      rawJson = parseJsonWithLatexRepair(content);
     } catch {
       return {
         parsed: null,
@@ -677,9 +717,9 @@ export async function runDeepSeekGrader(params: {
 }
 
 /**
- * Generate a clean LaTeX mark-scheme walkthrough + worked solution explanation
- * when a student clicks "Show Mark Scheme & Explanation", finishes Hint 3 (teach),
- * or gets the final answer right and wants the official mark scheme displayed.
+ * Generate a clean step-by-step LaTeX worked explanation (without restating the
+ * question or duplicating the official mark-scheme PNG) when a student clicks
+ * "Show Mark Scheme & Explanation" or finishes Hint 3 (teach).
  */
 export async function generateWorkedExplanationWithDeepSeek(params: {
   // deno-lint-ignore no-explicit-any
@@ -697,9 +737,7 @@ export async function generateWorkedExplanationWithDeepSeek(params: {
     worked_solution: string;
   }[];
   studentLastAttempt: string;
-  mode: "reveal" | "correct";
 }): Promise<{
-  mark_scheme_markdown: string;
   worked_solution_markdown: string;
   prompt_tokens: number;
   completion_tokens: number;
@@ -714,40 +752,68 @@ export async function generateWorkedExplanationWithDeepSeek(params: {
     stemPrompt,
     partsWithSecrets,
     studentLastAttempt,
-    mode,
   } = params;
 
   if (!apiKey) return null;
 
   const userContent = [
-    `QUESTION: ${sourceRef} (${mode === "correct" ? "Student solved this correctly — provide concise official mark-scheme breakdown and brief confirmation." : "Student missed or requested the solution — provide official mark-scheme breakdown and clear step-by-step LaTeX worked explanation."})`,
-    `STEM REFERENCE (may contain OCR artifacts — clean all math into proper LaTeX):\n${stemPrompt}`,
-    `OFFICIAL PARTS & MARK SCHEMES:\n${JSON.stringify(partsWithSecrets)}`,
+    `QUESTION: ${sourceRef} (Write ONLY the clean step-by-step LaTeX worked explanation. Do NOT restate the question prompt and do NOT retype mark-scheme bullets.)`,
+    `STEM REFERENCE (for your mathematical context only — may contain OCR artifacts; do NOT repeat to the student):\n${stemPrompt}`,
+    `OFFICIAL MARK SCHEME & ANSWERS (for accuracy only — do NOT dump raw OCR):\n${JSON.stringify(partsWithSecrets)}`,
     studentLastAttempt
       ? `<student_answer>\n${studentLastAttempt.replaceAll("</student_answer>", "[/student_answer]")}\n</student_answer>`
       : "No student attempt text.",
   ].join("\n\n");
 
-  const res = await callDeepSeekJson(
+  const baseMessages: ChatMessage[] = [
+    { role: "system", content: STATIC_EXPLAINER_SYSTEM_PROMPT },
+    { role: "user", content: userContent },
+  ];
+
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
+  let totalCostMicroRmb = 0;
+
+  let res = await callDeepSeekJson(
     service,
     apiKey,
     userId,
     sessionId,
-    [
-      { role: "system", content: STATIC_EXPLAINER_SYSTEM_PROMPT },
-      { role: "user", content: userContent },
-    ],
+    baseMessages,
     WorkedExplanationSchema,
-    1100,
+    1400,
   );
+  totalPromptTokens += res.promptTokens;
+  totalCompletionTokens += res.completionTokens;
+  totalCostMicroRmb += res.costMicroRmb;
+
+  if (!res.parsed) {
+    res = await callDeepSeekJson(
+      service,
+      apiKey,
+      userId,
+      sessionId,
+      [
+        ...baseMessages,
+        {
+          role: "user",
+          content: `Your previous response failed JSON validation (${res.rawError ?? "invalid JSON"}). Return ONLY valid JSON {"worked_solution_markdown":"..."} with every LaTeX backslash doubled (\\\\frac, \\\\sqrt, \\\\int, \\\\mathrm{d}x).`,
+        },
+      ],
+      WorkedExplanationSchema,
+      1400,
+    );
+    totalPromptTokens += res.promptTokens;
+    totalCompletionTokens += res.completionTokens;
+    totalCostMicroRmb += res.costMicroRmb;
+  }
 
   if (!res.parsed) return null;
   return {
-    mark_scheme_markdown: res.parsed.mark_scheme_markdown,
     worked_solution_markdown: res.parsed.worked_solution_markdown,
-    prompt_tokens: res.promptTokens,
-    completion_tokens: res.completionTokens,
-    cost_micro_rmb: res.costMicroRmb,
+    prompt_tokens: totalPromptTokens,
+    completion_tokens: totalCompletionTokens,
+    cost_micro_rmb: totalCostMicroRmb,
   };
 }
 
