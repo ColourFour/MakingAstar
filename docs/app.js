@@ -840,6 +840,130 @@
     await supabaseClient.auth.signOut();
   }
 
+  /* ---------- Winter Wonderland Login Snowfall ---------- */
+
+  const snowCtrl = {
+    rafId: null,
+    flakes: [],
+    width: 0,
+    height: 0,
+    resizeBound: false,
+  };
+
+  function resizeSnowCanvas() {
+    const canvas = document.getElementById("snow-canvas");
+    if (!canvas) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    snowCtrl.width = w;
+    snowCtrl.height = h;
+  }
+
+  function initSnowFlakes() {
+    const count = Math.min(155, Math.max(85, Math.round((window.innerWidth * window.innerHeight) / 10000)));
+    const flakes = [];
+    for (let i = 0; i < count; i++) {
+      const layer = i % 9 === 0 ? 2 : i % 3 === 0 ? 1 : 0; // 0=far crisp, 1=mid soft, 2=near bokeh
+      const warmTint = layer === 2 && i % 18 === 0;
+      flakes.push({
+        x: Math.random() * snowCtrl.width,
+        y: Math.random() * snowCtrl.height,
+        r: layer === 2 ? 2.8 + Math.random() * 2.3 : layer === 1 ? 1.7 + Math.random() * 1.3 : 0.9 + Math.random() * 0.95,
+        vy: layer === 2 ? 0.7 + Math.random() * 0.45 : layer === 1 ? 0.42 + Math.random() * 0.35 : 0.22 + Math.random() * 0.26,
+        vx: (Math.random() - 0.5) * 0.24,
+        swayAmp: layer === 2 ? 0.48 : layer === 1 ? 0.32 : 0.16,
+        swayFreq: 0.004 + Math.random() * 0.008,
+        phase: Math.random() * Math.PI * 2,
+        alpha: layer === 2 ? 0.46 + Math.random() * 0.28 : layer === 1 ? 0.62 + Math.random() * 0.32 : 0.42 + Math.random() * 0.36,
+        layer,
+        warmTint,
+      });
+    }
+    snowCtrl.flakes = flakes;
+  }
+
+  function drawSnowFrame(ctx, advance) {
+    ctx.clearRect(0, 0, snowCtrl.width, snowCtrl.height);
+    for (const f of snowCtrl.flakes) {
+      if (advance) {
+        f.phase += f.swayFreq;
+        f.y += f.vy;
+        f.x += f.vx + Math.sin(f.phase) * f.swayAmp;
+        if (f.y > snowCtrl.height + 10) {
+          f.y = -8;
+          f.x = Math.random() * snowCtrl.width;
+        }
+        if (f.x < -10) f.x = snowCtrl.width + 10;
+        if (f.x > snowCtrl.width + 10) f.x = -10;
+      }
+
+      if (f.layer === 2) {
+        const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 2.1);
+        const rgb = f.warmTint ? "255, 232, 188" : "240, 248, 255";
+        grad.addColorStop(0, `rgba(${rgb}, ${f.alpha})`);
+        grad.addColorStop(0.55, `rgba(${rgb}, ${f.alpha * 0.4})`);
+        grad.addColorStop(1, `rgba(${rgb}, 0)`);
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = `rgba(244, 249, 255, ${f.alpha})`;
+        ctx.beginPath();
+        ctx.arc(f.x, f.y, f.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  function startAuthSnow() {
+    const canvas = document.getElementById("snow-canvas");
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    resizeSnowCanvas();
+    if (!snowCtrl.flakes.length) initSnowFlakes();
+
+    if (!snowCtrl.resizeBound) {
+      snowCtrl.resizeBound = true;
+      window.addEventListener("resize", () => {
+        if (els.authScreen.classList.contains("hidden")) return;
+        resizeSnowCanvas();
+        initSnowFlakes();
+      });
+    }
+
+    const reducedMotion = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reducedMotion) {
+      drawSnowFrame(ctx, false);
+      return;
+    }
+
+    if (snowCtrl.rafId) return;
+    const tick = () => {
+      if (els.authScreen.classList.contains("hidden")) {
+        snowCtrl.rafId = null;
+        return;
+      }
+      drawSnowFrame(ctx, true);
+      snowCtrl.rafId = window.requestAnimationFrame(tick);
+    };
+    snowCtrl.rafId = window.requestAnimationFrame(tick);
+  }
+
+  function stopAuthSnow() {
+    if (snowCtrl.rafId) {
+      window.cancelAnimationFrame(snowCtrl.rafId);
+      snowCtrl.rafId = null;
+    }
+  }
+
   function showSignedOut() {
     state.authUser = null;
     state.profile = null;
@@ -849,10 +973,12 @@
     els.appShell.classList.add("hidden");
     els.authScreen.classList.remove("hidden");
     els.loginPassword.value = "";
+    startAuthSnow();
   }
 
   async function showSignedIn(user) {
     state.authUser = user;
+    stopAuthSnow();
     els.authScreen.classList.add("hidden");
     els.appShell.classList.remove("hidden");
     await loadProfileAndData();
@@ -931,6 +1057,11 @@
   });
 
   /* ---------- Bootstrap Auth Session ---------- */
+
+  // Start gentle winter snowfall immediately on initial paint (stops automatically upon sign-in)
+  if (!els.authScreen.classList.contains("hidden")) {
+    startAuthSnow();
+  }
 
   supabaseClient.auth.onAuthStateChange((_event, session) => {
     if (session?.user) {

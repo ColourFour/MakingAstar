@@ -41,46 +41,80 @@
   <script defer src="./app.js"></script>
 </head>
 <body>
-  <!-- Auth Gate -->
+  <!-- Auth Gate (Winter Wonderland) -->
   <main id="auth-screen" class="auth-screen">
-    <section class="auth-card" aria-label="Sign in">
-      <div class="auth-brand">
-        <div class="brand-mark">A*</div>
-        <h1>MakingAstar</h1>
-      </div>
-      <p class="auth-subtitle">CAIE 9709 Pure Mathematics (P1 &amp; P3) Tutor</p>
+    <div class="winter-backdrop" aria-hidden="true"></div>
+    <div class="winter-hearth-glow" aria-hidden="true"></div>
+    <canvas id="snow-canvas" class="snow-canvas" aria-hidden="true"></canvas>
 
-      <form id="login-form" autocomplete="on">
-        <div class="field">
-          <label for="login-username">Username</label>
-          <input
-            id="login-username"
-            name="username"
-            type="text"
-            placeholder="e.g. as-01 or a2-04"
-            autocomplete="username"
-            required
-          />
-        </div>
-        <div class="field">
-          <label for="login-password">Password</label>
-          <input
-            id="login-password"
-            name="password"
-            type="password"
-            placeholder="From your login slip"
-            autocomplete="current-password"
-            required
-          />
-        </div>
-        <button id="login-btn" class="btn-primary" type="submit">Sign in</button>
-        <div id="login-error" class="form-error hidden" role="alert"></div>
-      </form>
+    <div class="auth-card-wrap">
+      <!-- Antigravity-inspired soft powdery snowdrift resting along the top rim -->
+      <svg
+        class="card-snow-cap"
+        viewBox="0 0 400 26"
+        preserveAspectRatio="none"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id="snowCapGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.96" />
+            <stop offset="68%" stop-color="#eaf2fb" stop-opacity="0.9" />
+            <stop offset="100%" stop-color="#cfe0f2" stop-opacity="0.55" />
+          </linearGradient>
+        </defs>
+        <path
+          fill="url(#snowCapGrad)"
+          d="M18,26 C24,14 42,10 66,12 C88,14 104,5 132,6 C160,7 176,13 204,9 C232,5 256,3 288,8 C316,12 340,7 362,13 C374,16 380,21 384,26 Z"
+        />
+        <path
+          fill="#ffffff"
+          fill-opacity="0.55"
+          d="M42,17 C72,11 102,13 134,10 C166,7 194,14 234,9 C268,5 304,13 346,12 C322,16 286,18 232,17 C168,16 106,19 42,17 Z"
+        />
+      </svg>
 
-      <p class="auth-footnote">
-        Accounts are issued in class. Public signups are disabled.
-      </p>
-    </section>
+      <section class="auth-card" aria-label="Sign in">
+        <div class="auth-brand">
+          <div class="brand-mark auth-brand-mark">A*</div>
+          <div class="auth-brand-text">
+            <h1>MakingAstar</h1>
+            <span class="auth-season-tag">Winter Term</span>
+          </div>
+        </div>
+        <p class="auth-subtitle">CAIE 9709 Pure Mathematics (P1 &amp; P3) Tutor</p>
+
+        <form id="login-form" autocomplete="on">
+          <div class="field">
+            <label for="login-username">Username</label>
+            <input
+              id="login-username"
+              name="username"
+              type="text"
+              placeholder="e.g. as-01 or a2-04"
+              autocomplete="username"
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="login-password">Password</label>
+            <input
+              id="login-password"
+              name="password"
+              type="password"
+              placeholder="From your login slip"
+              autocomplete="current-password"
+              required
+            />
+          </div>
+          <button id="login-btn" class="btn-primary auth-submit-btn" type="submit">Sign in</button>
+          <div id="login-error" class="form-error hidden" role="alert"></div>
+        </form>
+
+        <p class="auth-footnote">
+          Accounts are issued in class. Public signups are disabled.
+        </p>
+      </section>
+    </div>
   </main>
 
   <!-- Authenticated App Shell -->
