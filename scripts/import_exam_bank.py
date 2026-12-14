@@ -34,6 +34,7 @@ import csv
 import json
 import os
 import re
+import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -263,7 +264,9 @@ def main() -> int:
     parser.add_argument("--min-year", type=int, default=2016, help="Minimum exam year to include (default: 2016; 0 for all)")
     parser.add_argument("--include-review", action="store_true", help="Also include qa.validation='review' or qa.scope='review'")
     parser.add_argument("--limit-per-topic", type=int, default=0, help="Optional max stems per topic (0 = unlimited)")
-    parser.add_argument("--image-base-url", default="", help="Public GitHub Pages base URL hosting exam-bank PNG crops")
+    parser.add_argument("--image-base-url", default="", help="Public GitHub Pages base URL hosting student-facing question PNG crops")
+    parser.add_argument("--ms-image-base-url", default="", help="Optional separate base URL for private/local mark-scheme PNG crops (default: empty/null)")
+    parser.add_argument("--copy-question-images", default="", help="Optional destination directory to copy ONLY student-facing question PNGs (never mark schemes)")
     parser.add_argument("--sources-csv", default="sources.csv", help="Path to write provenance manifest CSV (relative to repo root)")
     parser.add_argument("--overwrite-existing", action="store_true", help="Overwrite existing stems/parts/secrets instead of preserving curated rows")
     parser.add_argument("--dry-run", action="store_true", help="Parse, validate, and report counts without writing to Supabase")
@@ -386,7 +389,7 @@ def main() -> int:
             missing_local_pngs += 1
 
         q_img_url = join_url(args.image_base_url, q_img_rel)
-        ms_img_url = join_url(args.image_base_url, ms_img_rel)
+        ms_img_url = join_url(args.ms_image_base_url, ms_img_rel)
 
         full_text = ((q.get("question") or {}).get("full_text") or "").strip()
         ms_full_text = ((q.get("mark_scheme") or {}).get("full_text") or "").strip()
@@ -532,6 +535,23 @@ def main() -> int:
         writer.writeheader()
         writer.writerows(sources_rows)
     print(f"  Provenance manifest written: {sources_path}")
+
+    # Optionally copy ONLY student-facing question PNG crops (never mark schemes)
+    copied_images = 0
+    if args.copy_question_images:
+        dest_root = (repo_root / args.copy_question_images).resolve()
+        for row in sources_rows:
+            rel = row["question_image_rel"]
+            if not rel:
+                continue
+            src_img = asset_root / rel
+            if not src_img.exists():
+                continue
+            dst_img = dest_root / rel
+            dst_img.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_img, dst_img)
+            copied_images += 1
+        print(f"  Copied {copied_images} student-facing question PNG crops to {dest_root}")
 
     if args.dry_run:
         if stems_rows:
