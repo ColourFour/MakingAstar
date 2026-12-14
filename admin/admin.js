@@ -1,0 +1,585 @@
+(() => {
+  "use strict";
+
+  const SUPABASE_URL = "https://fozygymcsxrqtrudtgjw.supabase.co";
+  const PUBLISHABLE_KEY = "sb_publishable_aK2nXGTdI5D4Wp-12e6SxQ_xX4h5e4a";
+  const LOGIN_DOMAIN = "makingastar.invalid";
+
+  const sb = window.supabase.createClient(SUPABASE_URL, PUBLISHABLE_KEY, {
+    auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+  });
+
+  const state = {
+    profiles: [],
+    topics: [],
+    flaggedTurns: [],
+    budget: null,
+    stems: [],
+    parts: [],
+    secretCount: 0,
+    telemetry: { turns: 0, promptTokens: 0, completionTokens: 0, leaks: 0 },
+    localNameByUsername: new Map(), // Strictly in-memory from local .private/roster_map.csv
+    selectedUserId: null,
+    selectedSessions: [],
+  };
+
+  const els = {
+    authWrap: document.getElementById("auth-wrap"),
+    loginForm: document.getElementById("login-form"),
+    loginUsername: document.getElementById("login-username"),
+    loginPassword: document.getElementById("login-password"),
+    loginBtn: document.getElementById("login-btn"),
+    loginError: document.getElementById("login-error"),
+    dashboard: document.getElementById("dashboard"),
+    globalNotice: document.getElementById("global-notice"),
+    rosterStatus: document.getElementById("roster-status"),
+    rosterFileInput: document.getElementById("roster-file-input"),
+    refreshBtn: document.getElementById("refresh-btn"),
+    signoutBtn: document.getElementById("signout-btn"),
+
+    kpiFlags: document.getElementById("kpi-flags"),
+    kpiLocked: document.getElementById("kpi-locked"),
+    kpiBudget: document.getElementById("kpi-budget"),
+    kpiBank: document.getElementById("kpi-bank"),
+
+    flagsTbody: document.getElementById("flags-tbody"),
+    studentFilter: document.getElementById("student-filter"),
+    studentsTbody: document.getElementById("students-tbody"),
+
+    studentDrawer: document.getElementById("student-drawer"),
+    drawerTitle: document.getElementById("drawer-title"),
+    drawerSub: document.getElementById("drawer-sub"),
+    drawerCloseBtn: document.getElementById("drawer-close-btn"),
+    drawerMasteryTbody: document.getElementById("drawer-mastery-tbody"),
+    drawerErrorsTbody: document.getElementById("drawer-errors-tbody"),
+    drawerSessionSelect: document.getElementById("drawer-session-select"),
+    drawerTurnsList: document.getElementById("drawer-turns-list"),
+
+    budgetEnabledPill: document.getElementById("budget-enabled-pill"),
+    budgetSummaryLine: document.getElementById("budget-summary-line"),
+    budgetProgressFill: document.getElementById("budget-progress-fill"),
+    budgetCapInput: document.getElementById("budget-cap-input"),
+    saveBudgetBtn: document.getElementById("save-budget-btn"),
+    toggleBudgetBtn: document.getElementById("toggle-budget-btn"),
+    usageTelemetry: document.getElementById("usage-telemetry"),
+
+    bankTbody: document.getElementById("bank-tbody"),
+  };
+
+  function esc(val) {
+    return String(val ?? "")
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  function renderMath(el) {
+    if (!el || typeof window.renderMathInElement !== "function") return;
+    try {
+      window.renderMathInElement(el, {
+        delimiters: [
+          { left: "$$", right: "$$", display: true },
+          { left: "$", right: "$", display: false },
+        ],
+        throwOnError: false,
+      });
+    } catch (_e) { /* keep readable */ }
+  }
+
+  function showNotice(msg) {
+    if (!msg) {
+      els.globalNotice.classList.add("hidden");
+      els.globalNotice.textContent = "";
+      return;
+    }
+    els.globalNotice.textContent = msg;
+    els.globalNotice.classList.remove("hidden");
+  }
+
+  function effectiveStrikes(profile) {
+    if (!profile.strike_count || profile.strike_count <= 0 || !profile.last_strike_at) return 0;
+    const days = Math.max(0, Math.floor((Date.now() - Date.parse(profile.last_strike_at)) / 86_400_000));
+    return Math.max(0, profile.strike_count - days);
+  }
+
+  function formatStudentLabel(profile) {
+    if (!profile) return "Unknown";
+    const localName = state.localNameByUsername.get(profile.username);
+    return localName ? `${localName} (${profile.username})` : `${profile.display_label} (${profile.username})`;
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return "—";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? "—" : d.toLocaleString();
+  }
+
+  /* ---------- Data Loading ---------- */
+
+  async function loadAllData() {
+    showNotice("");
+    const [profRes, topicsRes, flagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
+      await Promise.all([
+        sb.from("profiles").select("*").order("username", { ascending: true }),
+        sb.from("topics").select("*").order("paper", { ascending: true }).order("sort_order", { ascending: true }),
+        sb.from("turns").select("*").eq("is_flagged", true).order("created_at", { ascending: false }).limit(200),
+        sb.from("tutor_budget").select("*").eq("id", true).maybeSingle(),
+        sb.from("question_stems").select("id, paper, source_ref, total_marks, active").eq("active", true),
+        sb.from("question_parts").select("id, stem_id, topic_id, difficulty, marks"),
+        sb.from("question_part_secrets").select("part_id", { count: "exact", head: true }),
+        sb.from("turns").select("prompt_tokens, completion_tokens, leak_detected").neq("verdict", "system").limit(2000),
+      ]);
+
+    const firstErr = [profRes, topicsRes, flagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes]
+      .find((r) => r.error)?.error;
+    if (firstErr) {
+      showNotice(`Query error: ${firstErr.message}`);
+      return;
+    }
+
+    state.profiles = profRes.data || [];
+    state.topics = topicsRes.data || [];
+    state.flaggedTurns = flagsRes.data || [];
+    state.budget = budgetRes.data || null;
+    state.stems = stemsRes.data || [];
+    state.parts = partsRes.data || [];
+    state.secretCount = secretsRes.count ?? 0;
+
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let leaks = 0;
+    for (const row of teleRes.data || []) {
+      promptTokens += Number(row.prompt_tokens ?? 0);
+      completionTokens += Number(row.completion_tokens ?? 0);
+      if (row.leak_detected) leaks += 1;
+    }
+    state.telemetry = {
+      turns: (teleRes.data || []).length,
+      promptTokens,
+      completionTokens,
+      leaks,
+    };
+
+    renderKPIs();
+    renderFlags();
+    renderStudents();
+    renderBudget();
+    renderBank();
+  }
+
+  function renderKPIs() {
+    els.kpiFlags.textContent = String(state.flaggedTurns.length);
+
+    const students = state.profiles.filter((p) => p.role === "student");
+    const lockedCount = students.filter((p) => p.is_locked).length;
+    const cooldownCount = students.filter(
+      (p) => !p.is_locked && p.cooldown_until && Date.parse(p.cooldown_until) > Date.now()
+    ).length;
+    els.kpiLocked.textContent = `${lockedCount} locked · ${cooldownCount} cooldown`;
+
+    if (state.budget) {
+      const used = (Number(state.budget.used_micro_rmb) / 1e6).toFixed(3);
+      const cap = (Number(state.budget.cap_micro_rmb) / 1e6).toFixed(2);
+      els.kpiBudget.textContent = `¥${used} / ¥${cap}`;
+    }
+
+    els.kpiBank.textContent = `${state.stems.length} stems · ${state.parts.length} parts`;
+  }
+
+  function renderFlags() {
+    const profileById = new Map(state.profiles.map((p) => [p.id, p]));
+    const stemById = new Map(state.stems.map((s) => [s.id, s]));
+
+    if (!state.flaggedTurns.length) {
+      els.flagsTbody.innerHTML = `<tr><td colspan="6" class="muted">No flagged misuse turns recorded.</td></tr>`;
+      return;
+    }
+
+    els.flagsTbody.innerHTML = state.flaggedTurns
+      .map((t) => {
+        const prof = profileById.get(t.user_id);
+        const stem = stemById.get(t.stem_id);
+        return `
+          <tr>
+            <td class="mono">${esc(formatDateTime(t.created_at))}</td>
+            <td>${esc(formatStudentLabel(prof))}</td>
+            <td><span class="pill danger">${esc(t.flag_reason || t.verdict)}</span></td>
+            <td class="mono">${esc(stem?.source_ref || t.stem_id || "—")}</td>
+            <td>
+              <div>${esc(t.student_message)}</div>
+              <div class="faint" style="margin-top:4px;">Redirect: ${esc(t.tutor_reply)}</div>
+            </td>
+            <td>
+              <button class="btn sm" data-inspect="${esc(t.user_id)}" type="button">Inspect</button>
+              <button class="btn sm good" data-unlock="${esc(t.user_id)}" type="button">Reset</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    wireActionButtons(els.flagsTbody);
+  }
+
+  function renderStudents() {
+    const filter = els.studentFilter.value;
+    const students = state.profiles.filter((p) => {
+      if (p.role !== "student") return false;
+      if (filter === "P1") return p.course === "P1";
+      if (filter === "P3") return p.course === "P3";
+      if (filter === "PENALIZED") {
+        return p.is_locked || effectiveStrikes(p) > 0 || (p.cooldown_until && Date.parse(p.cooldown_until) > Date.now());
+      }
+      return true;
+    });
+
+    if (!students.length) {
+      els.studentsTbody.innerHTML = `<tr><td colspan="6" class="muted">No matching students.</td></tr>`;
+      return;
+    }
+
+    els.studentsTbody.innerHTML = students
+      .map((p) => {
+        const eff = effectiveStrikes(p);
+        const onCooldown = p.cooldown_until && Date.parse(p.cooldown_until) > Date.now();
+        let statusBadge = `<span class="pill good">Active</span>`;
+        if (p.is_locked) {
+          statusBadge = `<span class="pill danger">Hard Locked</span>`;
+        } else if (onCooldown) {
+          statusBadge = `<span class="pill warn">Cooldown until ${esc(new Date(p.cooldown_until).toLocaleTimeString())}</span>`;
+        }
+
+        return `
+          <tr>
+            <td><strong>${esc(formatStudentLabel(p))}</strong></td>
+            <td><span class="pill accent">${esc(p.course)}</span></td>
+            <td>${p.onboarding_completed ? `<span class="pill good">Done</span>` : `<span class="pill">Pending</span>`}</td>
+            <td class="mono">${eff} / ${p.strike_count}</td>
+            <td>${statusBadge}</td>
+            <td style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn sm" data-inspect="${esc(p.id)}" type="button">Profile &amp; Replies</button>
+              ${(p.is_locked || onCooldown || p.strike_count > 0)
+                ? `<button class="btn sm good" data-unlock="${esc(p.id)}" type="button">Unlock / Reset</button>`
+                : ""}
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    wireActionButtons(els.studentsTbody);
+  }
+
+  function wireActionButtons(container) {
+    container.querySelectorAll("[data-inspect]").forEach((btn) => {
+      btn.addEventListener("click", () => openStudentDrawer(btn.getAttribute("data-inspect")));
+    });
+    container.querySelectorAll("[data-unlock]").forEach((btn) => {
+      btn.addEventListener("click", () => resetStudentPenalties(btn.getAttribute("data-unlock")));
+    });
+  }
+
+  async function resetStudentPenalties(userId) {
+    if (!userId) return;
+    const { error } = await sb
+      .from("profiles")
+      .update({
+        strike_count: 0,
+        last_strike_at: null,
+        cooldown_until: null,
+        is_locked: false,
+      })
+      .eq("id", userId);
+
+    if (error) {
+      showNotice(`Failed to unlock/reset student: ${error.message}`);
+      return;
+    }
+    await loadAllData();
+    if (state.selectedUserId === userId) {
+      await openStudentDrawer(userId);
+    }
+  }
+
+  async function openStudentDrawer(userId) {
+    const prof = state.profiles.find((p) => p.id === userId);
+    if (!prof) return;
+    state.selectedUserId = userId;
+    els.studentDrawer.classList.remove("hidden");
+    els.drawerTitle.textContent = formatStudentLabel(prof);
+    els.drawerSub.textContent = `Course: ${prof.course} · Effective strikes: ${effectiveStrikes(prof)} (raw ${prof.strike_count}) · Locked: ${prof.is_locked}`;
+
+    const [mastRes, errRes, sessRes] = await Promise.all([
+      sb.from("mastery").select("*").eq("user_id", userId),
+      sb.from("learner_error_stats").select("*").eq("user_id", userId).order("occurrences", { ascending: false }),
+      sb.from("sessions").select("*").eq("user_id", userId).order("updated_at", { ascending: false }).limit(25),
+    ]);
+
+    const topicName = new Map(state.topics.map((t) => [t.id, `${t.code} ${t.name}`]));
+
+    const mRows = mastRes.data || [];
+    els.drawerMasteryTbody.innerHTML = mRows.length
+      ? mRows
+          .sort((a, b) => Number(a.score) - Number(b.score))
+          .map(
+            (m) => `
+            <tr>
+              <td>${esc(topicName.get(m.topic_id) || m.topic_id)}</td>
+              <td class="mono"><strong>${Number(m.score).toFixed(2)}</strong></td>
+              <td class="mono">${m.self_rating ?? "—"}</td>
+              <td class="mono">${m.unaided_correct} / ${m.total_attempts}</td>
+              <td class="mono">${m.total_hints}</td>
+              <td class="mono">${m.transfer_success} / ${m.transfer_attempts}</td>
+            </tr>
+          `
+          )
+          .join("")
+      : `<tr><td colspan="6" class="muted">No mastery rows yet.</td></tr>`;
+
+    const eRows = errRes.data || [];
+    els.drawerErrorsTbody.innerHTML = eRows.length
+      ? eRows
+          .map(
+            (e) => `
+            <tr>
+              <td>${esc(topicName.get(e.topic_id) || e.topic_id)}</td>
+              <td><span class="pill warn">${esc(e.error_type)}</span></td>
+              <td class="mono">${e.occurrences}</td>
+              <td class="mono">${esc(formatDateTime(e.last_seen_at))}</td>
+            </tr>
+          `
+          )
+          .join("")
+      : `<tr><td colspan="4" class="muted">No recurring errors recorded.</td></tr>`;
+
+    state.selectedSessions = sessRes.data || [];
+    if (!state.selectedSessions.length) {
+      els.drawerSessionSelect.innerHTML = `<option value="">No sessions yet</option>`;
+      els.drawerTurnsList.innerHTML = `<div class="muted">This student has not started a session yet.</div>`;
+    } else {
+      els.drawerSessionSelect.innerHTML = state.selectedSessions
+        .map(
+          (s) =>
+            `<option value="${esc(s.id)}">#${s.session_number} · ${esc(s.title)} (${esc(s.stage)})</option>`
+        )
+        .join("");
+      await loadSessionTurns(state.selectedSessions[0].id);
+    }
+
+    els.studentDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  async function loadSessionTurns(sessionId) {
+    if (!sessionId) {
+      els.drawerTurnsList.innerHTML = "";
+      return;
+    }
+    const { data, error } = await sb
+      .from("turns")
+      .select("*")
+      .eq("session_id", sessionId)
+      .order("turn_index", { ascending: true });
+
+    if (error) {
+      els.drawerTurnsList.innerHTML = `<div class="err-box">${esc(error.message)}</div>`;
+      return;
+    }
+
+    const turns = data || [];
+    els.drawerTurnsList.innerHTML = turns
+      .map((t) => {
+        const flagPill = t.is_flagged ? `<span class="pill danger">FLAGGED: ${esc(t.flag_reason)}</span>` : "";
+        const leakPill = t.leak_detected ? `<span class="pill warn">Leak Blocked</span>` : "";
+        return `
+          <div class="turn-box">
+            <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+              <span class="mono">Turn #${t.turn_index} · ${esc(t.verdict)} · ${t.awarded_marks}/${t.max_marks}m · ${esc(t.stage_before)} → ${esc(t.stage_after)}</span>
+              <span style="display:flex;gap:6px;">${flagPill}${leakPill}<span class="faint">${esc(formatDateTime(t.created_at))}</span></span>
+            </div>
+            ${t.student_message ? `<div class="turn-student"><strong>Student:</strong> ${esc(t.student_message)}</div>` : ""}
+            <div class="turn-tutor"><strong>Tutor:</strong> ${esc(t.tutor_reply).replace(/\n/g, "<br>")}</div>
+          </div>
+        `;
+      })
+      .join("");
+    renderMath(els.drawerTurnsList);
+  }
+
+  function renderBudget() {
+    if (!state.budget) return;
+    const usedRmb = Number(state.budget.used_micro_rmb) / 1e6;
+    const capRmb = Number(state.budget.cap_micro_rmb) / 1e6;
+    const pct = capRmb > 0 ? Math.min(100, (usedRmb / capRmb) * 100) : 100;
+
+    els.budgetSummaryLine.textContent = `Used: ¥${usedRmb.toFixed(6)} RMB  /  Cap: ¥${capRmb.toFixed(2)} RMB  (${pct.toFixed(2)}%)`;
+    els.budgetProgressFill.style.width = `${pct}%`;
+    els.budgetCapInput.value = String(Math.round(capRmb * 100) / 100);
+
+    els.budgetEnabledPill.textContent = state.budget.enabled ? "Enabled" : "Paused";
+    els.budgetEnabledPill.className = `pill ${state.budget.enabled ? "good" : "danger"}`;
+    els.toggleBudgetBtn.textContent = state.budget.enabled ? "Pause Tutor" : "Resume Tutor";
+
+    els.usageTelemetry.textContent =
+      `Graded turns logged: ${state.telemetry.turns} · Total prompt tokens: ${state.telemetry.promptTokens.toLocaleString()} · ` +
+      `Completion tokens: ${state.telemetry.completionTokens.toLocaleString()} · Pre-delivery leaks intercepted: ${state.telemetry.leaks}`;
+  }
+
+  function renderBank() {
+    const stemById = new Map(state.stems.map((s) => [s.id, s]));
+    const byTopic = new Map();
+    for (const p of state.parts) {
+      const stem = stemById.get(p.stem_id);
+      if (!stem) continue;
+      const cur = byTopic.get(p.topic_id) || { count: 0, sample: stem.source_ref };
+      cur.count += 1;
+      byTopic.set(p.topic_id, cur);
+    }
+
+    els.bankTbody.innerHTML = state.topics
+      .map((t) => {
+        const info = byTopic.get(t.id) || { count: 0, sample: "—" };
+        return `
+          <tr>
+            <td><span class="pill accent">${esc(t.paper)}</span></td>
+            <td>${esc(t.code)} ${esc(t.name)}</td>
+            <td class="mono">${info.count}</td>
+            <td class="mono">${esc(info.sample)}</td>
+          </tr>
+        `;
+      })
+      .join("");
+  }
+
+  /* ---------- Mutations ---------- */
+
+  els.saveBudgetBtn.addEventListener("click", async () => {
+    const rmb = Number(els.budgetCapInput.value);
+    if (!Number.isFinite(rmb) || rmb < 0) return;
+    const micro = Math.round(rmb * 1_000_000);
+    const { error } = await sb.from("tutor_budget").update({ cap_micro_rmb: micro }).eq("id", true);
+    if (error) {
+      showNotice(`Could not update cap: ${error.message}`);
+      return;
+    }
+    await loadAllData();
+  });
+
+  els.toggleBudgetBtn.addEventListener("click", async () => {
+    if (!state.budget) return;
+    const { error } = await sb
+      .from("tutor_budget")
+      .update({ enabled: !state.budget.enabled })
+      .eq("id", true);
+    if (error) {
+      showNotice(`Could not toggle tutor budget: ${error.message}`);
+      return;
+    }
+    await loadAllData();
+  });
+
+  /* ---------- Local Roster CSV Loader (In-Memory Only) ---------- */
+
+  els.rosterFileInput.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length < 2) return;
+    const headers = lines[0].split(",").map((h) => h.trim().replace(/^"|"$/g, ""));
+    const userIdx = headers.indexOf("username");
+    const nameIdx = headers.indexOf("student_name");
+    if (userIdx === -1 || nameIdx === -1) {
+      showNotice("CSV must contain 'username' and 'student_name' columns (from .private/roster_map.csv).");
+      return;
+    }
+    state.localNameByUsername.clear();
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(",").map((c) => c.trim().replace(/^"|"$/g, ""));
+      if (cols[userIdx] && cols[nameIdx]) {
+        state.localNameByUsername.set(cols[userIdx], cols[nameIdx]);
+      }
+    }
+    els.rosterStatus.textContent = `Local names loaded (${state.localNameByUsername.size})`;
+    els.rosterStatus.className = "pill good";
+    renderFlags();
+    renderStudents();
+  });
+
+  /* ---------- Tabs & Auth ---------- */
+
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.getAttribute("data-tab");
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      ["flags", "students", "budget", "bank"].forEach((id) => {
+        document.getElementById(`tab-${id}`).classList.toggle("hidden", id !== target);
+      });
+    });
+  });
+
+  els.studentFilter.addEventListener("change", renderStudents);
+  els.drawerCloseBtn.addEventListener("click", () => {
+    state.selectedUserId = null;
+    els.studentDrawer.classList.add("hidden");
+  });
+  els.drawerSessionSelect.addEventListener("change", () => {
+    loadSessionTurns(els.drawerSessionSelect.value);
+  });
+  els.refreshBtn.addEventListener("click", loadAllData);
+  els.signoutBtn.addEventListener("click", async () => {
+    await sb.auth.signOut();
+  });
+
+  els.loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    els.loginError.classList.add("hidden");
+    const rawUser = els.loginUsername.value.trim().toLowerCase();
+    const email = rawUser.includes("@") ? rawUser : `${rawUser}@${LOGIN_DOMAIN}`;
+    const password = els.loginPassword.value;
+    els.loginBtn.disabled = true;
+    try {
+      const { error } = await sb.auth.signInWithPassword({ email, password });
+      if (error) {
+        els.loginError.textContent = error.message;
+        els.loginError.classList.remove("hidden");
+      }
+    } finally {
+      els.loginBtn.disabled = false;
+    }
+  });
+
+  async function handleSession(session) {
+    if (!session?.user) {
+      els.dashboard.classList.add("hidden");
+      els.authWrap.classList.remove("hidden");
+      return;
+    }
+    const { data: prof, error } = await sb
+      .from("profiles")
+      .select("role, username")
+      .eq("id", session.user.id)
+      .maybeSingle();
+
+    if (error || prof?.role !== "admin") {
+      await sb.auth.signOut();
+      els.loginError.textContent = "Access denied: admin account required.";
+      els.loginError.classList.remove("hidden");
+      return;
+    }
+
+    els.authWrap.classList.add("hidden");
+    els.dashboard.classList.remove("hidden");
+    await loadAllData();
+  }
+
+  sb.auth.onAuthStateChange((_event, session) => {
+    handleSession(session);
+  });
+
+  (async () => {
+    const { data } = await sb.auth.getSession();
+    await handleSession(data?.session);
+  })();
+})();

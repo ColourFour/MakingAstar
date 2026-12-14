@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MakingAstar — Teacher Admin (Local Only)</title>
+
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.css" crossorigin="anonymous" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/katex.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.21/dist/contrib/auto-render.min.js" crossorigin="anonymous"></script>
+  <script defer src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.4/dist/umd/supabase.min.js" crossorigin="anonymous"></script>
+
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="./admin.js"></script>
+</head>
+<body>
+  <!-- Teacher Sign-in Gate -->
+  <main id="auth-wrap" class="auth-wrap">
+    <section class="card auth-card">
+      <h1>MakingAstar Admin</h1>
+      <p class="muted" style="margin:0 0 18px;font-size:13px;">
+        Local-only teacher console (excluded from GitHub Pages). Sign in with your admin account.
+      </p>
+      <form id="login-form">
+        <div class="field">
+          <label for="login-username">Admin Username</label>
+          <input id="login-username" type="text" value="teacher" required />
+        </div>
+        <div class="field">
+          <label for="login-password">Password</label>
+          <input id="login-password" type="password" placeholder="Admin password" required />
+        </div>
+        <button id="login-btn" class="btn primary" style="width:100%;" type="submit">Sign in</button>
+        <div id="login-error" class="err-box hidden"></div>
+      </form>
+    </section>
+  </main>
+
+  <!-- Admin Dashboard -->
+  <div id="dashboard" class="hidden">
+    <header class="header">
+      <div class="header-left">
+        <strong>MakingAstar Teacher Console</strong>
+        <span class="pill accent">Local Only · Admin RLS</span>
+        <span id="roster-status" class="pill">Anonymized IDs</span>
+      </div>
+      <div class="header-right">
+        <label class="btn sm" style="display:inline-flex;align-items:center;gap:6px;">
+          Load .private/roster_map.csv
+          <input id="roster-file-input" type="file" accept=".csv" class="hidden" />
+        </label>
+        <button id="refresh-btn" class="btn sm" type="button">Refresh</button>
+        <button id="signout-btn" class="btn sm" type="button">Sign out</button>
+      </div>
+    </header>
+
+    <nav class="tabs" aria-label="Admin sections">
+      <button class="tab-btn active" data-tab="flags" type="button">Flagged Misuse</button>
+      <button class="tab-btn" data-tab="students" type="button">Students &amp; Profiles</button>
+      <button class="tab-btn" data-tab="budget" type="button">Budget &amp; Usage</button>
+      <button class="tab-btn" data-tab="bank" type="button">Question Bank</button>
+    </nav>
+
+    <div class="container">
+      <div id="global-notice" class="err-box hidden"></div>
+
+      <!-- KPI Strip -->
+      <section class="kpi-grid">
+        <div class="kpi">
+          <div class="kpi-label">Flagged Misuse Turns</div>
+          <div id="kpi-flags" class="kpi-val">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Locked / Active Cooldown</div>
+          <div id="kpi-locked" class="kpi-val">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">DeepSeek Spend (RMB)</div>
+          <div id="kpi-budget" class="kpi-val">—</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">Active Question Bank</div>
+          <div id="kpi-bank" class="kpi-val">—</div>
+        </div>
+      </section>
+
+      <!-- Tab 1: Flagged Misuse Turns -->
+      <section id="tab-flags" class="card">
+        <div class="toolbar-row">
+          <div>
+            <strong>Flagged Misuse Turns</strong>
+            <div class="faint">Only misuse turns (low_effort, off_topic, basic_misdirect, manipulation) are flagged — no separate hint-usage threshold.</div>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Student</th>
+                <th>Reason</th>
+                <th>Question</th>
+                <th>Student Reply</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="flags-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 2: Students & Learner Profiles -->
+      <section id="tab-students" class="card hidden">
+        <div class="toolbar-row">
+          <strong>Students &amp; Learner Profiles</strong>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="student-filter" class="input" style="padding:5px 8px;font-size:12.5px;">
+              <option value="ALL">All Students</option>
+              <option value="P1">AS (P1)</option>
+              <option value="P3">A2 (P3)</option>
+              <option value="PENALIZED">With Strikes / Locked</option>
+            </select>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Student</th>
+                <th>Course</th>
+                <th>Session 1</th>
+                <th>Strikes (Eff / Raw)</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="students-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Selected Student Inspector Drawer -->
+      <section id="student-drawer" class="drawer hidden">
+        <div class="toolbar-row" style="margin-bottom:0;">
+          <div>
+            <strong id="drawer-title">Student Profile</strong>
+            <div id="drawer-sub" class="faint"></div>
+          </div>
+          <button id="drawer-close-btn" class="btn sm" type="button">Close</button>
+        </div>
+
+        <div class="two-col">
+          <div class="card" style="padding:14px;">
+            <strong>Mastery Profile (0–10)</strong>
+            <div style="overflow-x:auto;margin-top:8px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Topic</th>
+                    <th>Score</th>
+                    <th>Self</th>
+                    <th>Unaided</th>
+                    <th>Hints</th>
+                    <th>Transfer</th>
+                  </tr>
+                </thead>
+                <tbody id="drawer-mastery-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card" style="padding:14px;">
+            <strong>Recurring Error Patterns (6-value enum)</strong>
+            <div style="overflow-x:auto;margin-top:8px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Topic</th>
+                    <th>Error Type</th>
+                    <th>Count</th>
+                    <th>Last Seen</th>
+                  </tr>
+                </thead>
+                <tbody id="drawer-errors-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:14px;">
+          <div class="toolbar-row">
+            <strong>Saved Sessions &amp; Replies</strong>
+            <select id="drawer-session-select" class="input" style="padding:5px 8px;font-size:12.5px;"></select>
+          </div>
+          <div id="drawer-turns-list"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Budget & Usage -->
+      <section id="tab-budget" class="card hidden">
+        <div class="toolbar-row">
+          <div>
+            <strong>Global DeepSeek Spend Cap</strong>
+            <div class="faint">Enforced atomically in Postgres before every DeepSeek API call.</div>
+          </div>
+          <span id="budget-enabled-pill" class="pill good">Enabled</span>
+        </div>
+
+        <div id="budget-summary-line" class="mono"></div>
+        <div class="progress-track">
+          <div id="budget-progress-fill" class="progress-fill" style="width:0%;"></div>
+        </div>
+
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:14px;">
+          <label class="muted" for="budget-cap-input">Cap (RMB):</label>
+          <input id="budget-cap-input" class="input" type="number" step="1" min="0" max="500" style="width:120px;" />
+          <button id="save-budget-btn" class="btn primary sm" type="button">Save Cap</button>
+          <button id="toggle-budget-btn" class="btn sm" type="button">Pause Tutor</button>
+        </div>
+
+        <div id="usage-telemetry" class="faint" style="margin-top:14px;"></div>
+      </section>
+
+      <!-- Tab 4: Question Bank -->
+      <section id="tab-bank" class="card hidden">
+        <div class="toolbar-row">
+          <div>
+            <strong>Question Bank &amp; Mark-Scheme Secrets</strong>
+            <div class="faint">Visible here via Admin RLS (`public.is_admin()`). Students receive 0 rows on `question_part_secrets`.</div>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Paper</th>
+                <th>Topic</th>
+                <th>Parts</th>
+                <th>Sample Ref</th>
+              </tr>
+            </thead>
+            <tbody id="bank-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+</body>
+</html>
