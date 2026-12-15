@@ -169,6 +169,23 @@
             <option value="P1">Paper 1 (P1)</option>
             <option value="P3">Paper 3 (P3)</option>
           </select>
+          <button
+            id="about-tutor-btn"
+            class="btn-ghost"
+            type="button"
+            title="About MakingAstar"
+          >
+            About
+          </button>
+          <button
+            id="ask-tutor-btn"
+            class="btn-ask-tutor hidden"
+            type="button"
+            aria-expanded="false"
+            title="Open Ask Tutor side panel for concepts and similar examples (no marks)"
+          >
+            Ask Tutor
+          </button>
           <span id="stage-pill" class="pill hidden">Attempt</span>
           <button id="end-session-btn" class="btn-ghost hidden" type="button">Finish</button>
         </div>
@@ -275,6 +292,67 @@
         </div>
       </div>
     </section>
+
+    <!-- Collapsible "Ask Tutor" Side Drawer (Non-Grading Concept & Parallel Example Tutor) -->
+    <aside id="tutor-drawer" class="tutor-drawer hidden" aria-label="Ask Tutor">
+      <div class="tutor-drawer-header">
+        <div>
+          <div class="tutor-drawer-title-row">
+            <strong>Ask Tutor</strong>
+            <span id="tutor-drawer-remaining" class="pill accent">5 left</span>
+          </div>
+          <div class="tutor-drawer-sub">Concepts &amp; similar examples · No marks deducted</div>
+        </div>
+        <button id="tutor-drawer-close-btn" class="icon-btn" type="button" aria-label="Close Ask Tutor" title="Close">
+          ✕
+        </button>
+      </div>
+
+      <div class="tutor-quick-bar" aria-label="Quick help prompts">
+        <button
+          class="tutor-quick-chip"
+          type="button"
+          data-kind="explain_concept"
+          data-prompt="Can you explain the main concept and key formulas I need for this topic?"
+        >
+          Explain concept
+        </button>
+        <button
+          class="tutor-quick-chip"
+          type="button"
+          data-kind="similar_example"
+          data-prompt="Can you walk me through a similar example with different numbers?"
+        >
+          Similar example
+        </button>
+        <button
+          class="tutor-quick-chip"
+          type="button"
+          data-kind="how_to_start"
+          data-prompt="How should I start a question like this without giving away the answer?"
+        >
+          How to start?
+        </button>
+      </div>
+
+      <div id="tutor-drawer-messages" class="tutor-drawer-messages"></div>
+
+      <form id="tutor-drawer-form" class="tutor-drawer-form">
+        <textarea
+          id="tutor-drawer-input"
+          class="tutor-drawer-input"
+          rows="2"
+          maxlength="800"
+          placeholder="Ask any math concept question or request a similar example..."
+        ></textarea>
+        <div class="tutor-drawer-form-footer">
+          <span class="tutor-drawer-hint">No grading here — your teacher reviews patterns to help class.</span>
+          <button id="tutor-drawer-send-btn" class="btn-primary tutor-drawer-send" type="submit">
+            Ask
+          </button>
+        </div>
+      </form>
+    </aside>
   </div>
 
   <!-- Session 1 Topic Self-Check Modal Overlay -->
@@ -302,6 +380,10 @@
         </div>
       </div>
 
+      <div class="onboarding-system-note">
+        <strong>About MakingAstar:</strong> We maintain a personal <strong>learner profile</strong> for you across CAIE 9709 topics — combining your class assessments and practice here to choose the questions, hints, and examples that will earn you your <strong>best possible result on your end-of-term test and real Cambridge exam</strong>. Anytime a concept feels fuzzy, open <strong>Ask Tutor</strong> in the top right for explanations and similar worked examples (no marks deducted).
+      </div>
+
       <div class="onboarding-progress-track" aria-hidden="true">
         <div id="onboarding-progress-bar" class="onboarding-progress-bar" style="width: 11%"></div>
       </div>
@@ -316,6 +398,41 @@
         </div>
         <button id="submit-onboarding-btn" class="btn-primary onboarding-submit-btn" type="button">
           Save Rating &amp; Next 1/9 →
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Visit Welcome / What MakingAstar Is Modal (for returning/onboarded students & About button) -->
+  <div
+    id="welcome-intro-overlay"
+    class="onboarding-overlay hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="welcome-intro-title"
+  >
+    <div class="welcome-intro-modal">
+      <div class="onboarding-kicker">Welcome to MakingAstar · CAIE 9709</div>
+      <h2 id="welcome-intro-title">Your Personal Math Tutor</h2>
+      <p class="welcome-intro-lead">
+        MakingAstar keeps a personal <strong>learner profile</strong> for you across every Pure Mathematics syllabus topic — built to strengthen your exact gaps and help you earn your <strong>best possible result on your end-of-term test and real Cambridge exam</strong>.
+      </p>
+
+      <div class="welcome-intro-grid">
+        <div class="welcome-intro-item">
+          <strong>1. Practice &amp; Feedback (Main Panel)</strong>
+          <p>Try each past-paper question at your own pace. Submit working for CAIE-style feedback, or click <em>Show Mark Scheme</em> whenever you're stuck.</p>
+        </div>
+        <div class="welcome-intro-item">
+          <strong>2. Ask Tutor (Top-Right Button)</strong>
+          <p>Not sure about a concept or formula? Open <strong>Ask Tutor</strong> anytime to ask questions and see similar worked examples — zero marks deducted.</p>
+        </div>
+      </div>
+
+      <div class="welcome-intro-footer">
+        <span class="faint-note">Your questions and progress help your teacher spot class-wide topics to review together.</span>
+        <button id="welcome-intro-dismiss-btn" class="btn-primary" type="button">
+          Got it — Let's Practice →
         </button>
       </div>
     </div>

@@ -24,6 +24,7 @@ import {
   wrapStudentAnswer,
 } from "./mock_llm.ts";
 import {
+  askTutorWithDeepSeek,
   BudgetCapError,
   type CandidateStemSummary,
   chooseNextQuestionWithDeepSeek,
@@ -1206,8 +1207,8 @@ Deno.serve(async (req: Request) => {
 
       const currentPart = parts.find((p) => p.id === session.current_part_id) ?? parts[0];
 
-      // Fetch mark-scheme secrets, recurring errors, and full topic mastery row in ONE parallel round-trip
-      const [allSecretsRes, topErrRes, topicMastRes] = await Promise.all([
+      // Fetch mark-scheme secrets, recurring errors, full topic mastery row, and Ask Tutor usage in ONE parallel round-trip
+      const [allSecretsRes, topErrRes, topicMastRes, tutorHelpRes] = await Promise.all([
         service
           .from("question_part_secrets")
           .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens, mark_scheme_image_url")
@@ -1226,7 +1227,14 @@ Deno.serve(async (req: Request) => {
           .eq("user_id", userId)
           .eq("topic_id", currentPart.topic_id)
           .maybeSingle(),
+        service
+          .from("tutor_questions")
+          .select("id", { count: "exact", head: true })
+          .eq("session_id", session.id)
+          .eq("stem_id", session.current_stem_id)
+          .eq("verdict", "answered"),
       ]);
+      const usedTutorHelp = (tutorHelpRes?.count ?? 0) > 0;
 
       const allSecretsData = allSecretsRes.data;
       if (allSecretsRes.error || !allSecretsData || allSecretsData.length === 0) {
@@ -1476,6 +1484,7 @@ Deno.serve(async (req: Request) => {
           hintLevelGiven: transition.hintLevelGiven,
           revealedWorkedSolution: transition.shouldRevealWorkedSolution,
           isTransferStem: Boolean(session.is_transfer),
+          usedTutorHelp,
           errorType: graded.error_type,
           existingMastery: topicMastRes.data ?? null,
           hasPreloadedMastery: true,
@@ -1890,6 +1899,325 @@ Deno.serve(async (req: Request) => {
         rawNote: note,
         reason: flagReason,
         activeMode,
+        profile: typedProfile,
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 3c: ask_tutor ("Ask Tutor" collapsible learning drawer — zero marks,
+    // conceptual explanations & parallel worked examples, persisted for class insights)
+    // ------------------------------------------------------------------------
+    if (action === "ask_tutor") {
+      const MAX_ASK_TUTOR_PER_STEM = 5;
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      const rawQuestion = typeof body.message === "string" ? body.message.trim() : "";
+      const rawKind = typeof body.quick_prompt_kind === "string" ? body.quick_prompt_kind.trim() : "custom";
+      const quickPromptKind: "custom" | "explain_concept" | "similar_example" | "how_to_start" =
+        rawKind === "explain_concept" || rawKind === "similar_example" || rawKind === "how_to_start"
+          ? rawKind
+          : "custom";
+
+      if (!sessionId) {
+        return jsonResponse({ error: "session_id is required" }, 400);
+      }
+      if (!rawQuestion) {
+        return jsonResponse({ error: "Please enter a question for your tutor." }, 400);
+      }
+      if (rawQuestion.length > 800) {
+        return jsonResponse({ error: "Tutor question exceeds 800 character limit." }, 400);
+      }
+
+      if (typedProfile.is_locked) {
+        return jsonResponse(
+          {
+            error: "Your account is locked pending teacher review.",
+            code: "ACCOUNT_LOCKED",
+            profile: typedProfile,
+          },
+          403,
+        );
+      }
+      if (typedProfile.cooldown_until && Date.parse(typedProfile.cooldown_until) > nowMs) {
+        const remainingSec = Math.max(
+          1,
+          Math.ceil((Date.parse(typedProfile.cooldown_until) - nowMs) / 1000),
+        );
+        return jsonResponse(
+          {
+            error: `Cooldown active. Please wait ${remainingSec}s before asking your tutor.`,
+            code: "COOLDOWN_ACTIVE",
+            cooldown_until: typedProfile.cooldown_until,
+            remaining_seconds: remainingSec,
+            profile: typedProfile,
+          },
+          429,
+        );
+      }
+
+      const { data: sessionRow, error: sessErr } = await service
+        .from("sessions")
+        .select("*")
+        .eq("id", sessionId)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      if (sessErr || !sessionRow) {
+        return jsonResponse({ error: "Session not found" }, 404);
+      }
+      const session = sessionRow as SessionRow;
+      if (!session.current_stem_id) {
+        return jsonResponse({ error: "Start a question first before opening Ask Tutor." }, 400);
+      }
+
+      const [stemRes, partsRes, recentTutorRes, topicsList] = await Promise.all([
+        service
+          .from("question_stems")
+          .select("id, paper, source_ref, prompt_text")
+          .eq("id", session.current_stem_id)
+          .single(),
+        service
+          .from("question_parts")
+          .select("id, part_label, part_order, topic_id, difficulty, marks")
+          .eq("stem_id", session.current_stem_id)
+          .order("part_order", { ascending: true }),
+        service
+          .from("tutor_questions")
+          .select("id, student_question, tutor_reply, verdict, quick_prompt_kind, created_at")
+          .eq("session_id", session.id)
+          .eq("stem_id", session.current_stem_id)
+          .order("created_at", { ascending: true }),
+        loadActiveTopicsForPaper(service, session.paper),
+      ]);
+
+      if (stemRes.error || !stemRes.data) {
+        return jsonResponse({ error: "Question context unavailable." }, 500);
+      }
+
+      const parts = (partsRes.data || []) as {
+        id: string;
+        part_label: string;
+        part_order: number;
+        topic_id: string;
+        difficulty: number;
+        marks: number;
+      }[];
+      const currentPart = parts.find((p) => p.id === session.current_part_id) ?? parts[0];
+      const activeTopicId = currentPart?.topic_id ?? null;
+      const topicName =
+        topicsList.find((t) => t.id === activeTopicId)?.name ||
+        activeTopicId ||
+        `CAIE 9709 ${session.paper}`;
+
+      const existingRows = (recentTutorRes.data || []) as {
+        id: string;
+        student_question: string;
+        tutor_reply: string;
+        verdict: string;
+        quick_prompt_kind: string;
+        created_at: string;
+      }[];
+      const answeredExchanges = existingRows.filter((r) => r.verdict === "answered");
+      if (answeredExchanges.length >= MAX_ASK_TUTOR_PER_STEM) {
+        return jsonResponse(
+          {
+            error: `You've used all ${MAX_ASK_TUTOR_PER_STEM} Ask Tutor turns on this question. Try writing your first step in the main box on the left, or click Show Mark Scheme & Explanation.`,
+            code: "TUTOR_QUESTION_LIMIT",
+            remaining: 0,
+          },
+          429,
+        );
+      }
+
+      // Fetch secrets ONLY for post-hoc leak detection (never sent to DeepSeek!) + learner context
+      const [secretsRes, topErrRes, mastRes] = await Promise.all([
+        parts.length > 0
+          ? service
+              .from("question_part_secrets")
+              .select("final_answer, forbidden_tokens")
+              .in("part_id", parts.map((p) => p.id))
+          : Promise.resolve({ data: [] }),
+        activeTopicId
+          ? service
+              .from("learner_error_stats")
+              .select("error_type, occurrences")
+              .eq("user_id", userId)
+              .eq("topic_id", activeTopicId)
+              .gt("occurrences", 0)
+              .order("occurrences", { ascending: false })
+              .limit(2)
+          : Promise.resolve({ data: [] }),
+        activeTopicId
+          ? service
+              .from("mastery")
+              .select("weak_subskills")
+              .eq("user_id", userId)
+              .eq("topic_id", activeTopicId)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
+
+      const leakSecrets = ((secretsRes.data || []) as {
+        final_answer: string;
+        forbidden_tokens: string[];
+      }[]).map((s) => ({
+        final_answer: String(s.final_answer || ""),
+        forbidden_tokens: Array.isArray(s.forbidden_tokens) ? s.forbidden_tokens : [],
+      }));
+      const recurringErrors = ((topErrRes.data || []) as { error_type: string }[]).map(
+        (r) => r.error_type,
+      );
+      const weakSubskills: string[] = Array.isArray(mastRes?.data?.weak_subskills)
+        ? mastRes.data.weak_subskills.filter((s: unknown): s is string => typeof s === "string")
+        : [];
+
+      // Relaxed deterministic check: allow basic math questions; only catch obvious jailbreak/off-topic trolls
+      let preMisuse: "manipulation" | "off_topic" | null = null;
+      if (quickPromptKind === "custom") {
+        const det = detectObviousMisuse(rawQuestion);
+        if (det === "manipulation" || det === "off_topic") {
+          preMisuse = det;
+        }
+      }
+
+      let tutorVerdict: "answered" | "off_topic" | "manipulation" | "low_effort" = "answered";
+      let tutorReply = "";
+      let leakDetected = false;
+      let promptTokens = 0;
+      let completionTokens = 0;
+      let costMicroRmb = 0;
+
+      if (preMisuse) {
+        tutorVerdict = preMisuse;
+      } else if (activeMode === "deepseek") {
+        try {
+          const dsTutor = await askTutorWithDeepSeek({
+            service,
+            apiKey: deepseekApiKey,
+            userId,
+            sessionId: session.id,
+            paper: session.paper,
+            topicName,
+            sourceRef: stemRes.data.source_ref,
+            stemPrompt: stemRes.data.prompt_text || "",
+            quickPromptKind,
+            studentQuestion: rawQuestion,
+            recentTutorExchanges: answeredExchanges.map((r) => ({
+              student_question: r.student_question,
+              tutor_reply: r.tutor_reply,
+            })),
+            weakSubskills,
+            recurringErrors,
+            leakSecrets,
+          });
+          tutorVerdict = dsTutor.verdict;
+          tutorReply = dsTutor.reply_markdown;
+          leakDetected = dsTutor.leak_detected;
+          promptTokens = dsTutor.prompt_tokens;
+          completionTokens = dsTutor.completion_tokens;
+          costMicroRmb = dsTutor.cost_micro_rmb;
+        } catch (err) {
+          if (err instanceof BudgetCapError) {
+            return jsonResponse(
+              { error: err.message, code: "BUDGET_CAP_REACHED" },
+              503,
+            );
+          }
+          throw err;
+        }
+      } else {
+        tutorReply = `**${topicName} — Concept & Parallel Example:** Focus on identifying the standard CAIE 9709 rule first, write down the substitution or formula cleanly, and work step by step. Now try applying that setup to your question on the left!`;
+      }
+
+      // If flagged misuse inside Ask Tutor, apply the same soft warning ladder (0s on 1st & 2nd)
+      if (tutorVerdict !== "answered") {
+        const penalty = computePenalty(
+          {
+            strike_count: typedProfile.strike_count,
+            last_strike_at: typedProfile.last_strike_at,
+            is_locked: typedProfile.is_locked,
+          },
+          tutorVerdict,
+          nowMs,
+        );
+
+        const [profUpdRes, logRes] = await Promise.all([
+          service
+            .from("profiles")
+            .update({
+              strike_count: penalty.new_strike_count,
+              last_strike_at: new Date(nowMs).toISOString(),
+              cooldown_until: penalty.cooldown_until,
+              is_locked: penalty.is_locked,
+            })
+            .eq("id", userId),
+          service
+            .from("tutor_questions")
+            .insert({
+              user_id: userId,
+              session_id: session.id,
+              stem_id: session.current_stem_id,
+              paper: session.paper,
+              topic_id: activeTopicId,
+              quick_prompt_kind: quickPromptKind,
+              student_question: rawQuestion,
+              tutor_reply: penalty.canned_reply,
+              verdict: tutorVerdict,
+              is_flagged: true,
+              leak_detected: false,
+              prompt_tokens: promptTokens,
+              completion_tokens: completionTokens,
+              cost_micro_rmb: costMicroRmb,
+            })
+            .select("*")
+            .single(),
+        ]);
+        if (profUpdRes.error) {
+          return jsonResponse({ error: `Failed to record warning: ${profUpdRes.error.message}` }, 500);
+        }
+
+        const updatedProfile = {
+          ...typedProfile,
+          strike_count: penalty.new_strike_count,
+          last_strike_at: new Date(nowMs).toISOString(),
+          cooldown_until: penalty.cooldown_until,
+          is_locked: penalty.is_locked,
+        };
+        return jsonResponse({
+          entry: logRes.data,
+          penalty,
+          profile: updatedProfile,
+          remaining: Math.max(0, MAX_ASK_TUTOR_PER_STEM - answeredExchanges.length),
+        });
+      }
+
+      const { data: savedRow, error: saveErr } = await service
+        .from("tutor_questions")
+        .insert({
+          user_id: userId,
+          session_id: session.id,
+          stem_id: session.current_stem_id,
+          paper: session.paper,
+          topic_id: activeTopicId,
+          quick_prompt_kind: quickPromptKind,
+          student_question: rawQuestion,
+          tutor_reply: tutorReply,
+          verdict: "answered",
+          is_flagged: false,
+          leak_detected: leakDetected,
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          cost_micro_rmb: costMicroRmb,
+        })
+        .select("*")
+        .single();
+
+      if (saveErr) {
+        return jsonResponse({ error: `Failed to save tutor reply: ${saveErr.message}` }, 500);
+      }
+
+      return jsonResponse({
+        entry: savedRow,
+        remaining: Math.max(0, MAX_ASK_TUTOR_PER_STEM - (answeredExchanges.length + 1)),
         profile: typedProfile,
       });
     }

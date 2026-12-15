@@ -14,6 +14,7 @@
     topics: [],
     flaggedTurns: [],
     questionFlags: [],
+    tutorQuestions: [],
     budget: null,
     stems: [],
     allStemsById: new Map(),
@@ -46,6 +47,9 @@
 
     flagsTbody: document.getElementById("flags-tbody"),
     qflagsTbody: document.getElementById("qflags-tbody"),
+    tutorPaperFilter: document.getElementById("tutor-paper-filter"),
+    tutorTopicSummary: document.getElementById("tutor-topic-summary"),
+    tutorTbody: document.getElementById("tutor-tbody"),
     clearAllCooldownsBtn: document.getElementById("clear-all-cooldowns-btn"),
     studentFilter: document.getElementById("student-filter"),
     studentsTbody: document.getElementById("students-tbody"),
@@ -137,12 +141,13 @@
 
   async function loadAllData() {
     showNotice("");
-    const [profRes, topicsRes, flagsRes, qflagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
+    const [profRes, topicsRes, flagsRes, qflagsRes, tutorQRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
       await Promise.all([
         sb.from("profiles").select("*").order("username", { ascending: true }),
         sb.from("topics").select("*").order("paper", { ascending: true }).order("sort_order", { ascending: true }),
         sb.from("turns").select("*").eq("is_flagged", true).neq("verdict", "system").order("created_at", { ascending: false }).limit(200),
         sb.from("question_flags").select("*").order("created_at", { ascending: false }).limit(200),
+        sb.from("tutor_questions").select("*").order("created_at", { ascending: false }).limit(300),
         sb.from("tutor_budget").select("*").eq("id", true).maybeSingle(),
         fetchAllPages(() => sb.from("question_stems").select("id, paper, source_ref, total_marks, active, question_image_url").order("id", { ascending: true })),
         fetchAllPages(() => sb.from("question_parts").select("id, stem_id, topic_id, difficulty, marks").order("id", { ascending: true })),
@@ -150,7 +155,7 @@
         sb.from("turns").select("prompt_tokens, completion_tokens, leak_detected").neq("verdict", "system").limit(2000),
       ]);
 
-    const firstErr = [profRes, topicsRes, flagsRes, qflagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes]
+    const firstErr = [profRes, topicsRes, flagsRes, qflagsRes, tutorQRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes]
       .find((r) => r.error)?.error;
     if (firstErr) {
       showNotice(`Query error: ${firstErr.message}`);
@@ -161,6 +166,7 @@
     state.topics = topicsRes.data || [];
     state.flaggedTurns = flagsRes.data || [];
     state.questionFlags = qflagsRes.data || [];
+    state.tutorQuestions = tutorQRes.data || [];
     state.budget = budgetRes.data || null;
     const allStems = stemsRes.data || [];
     state.allStemsById = new Map(allStems.map((s) => [s.id, s]));
@@ -186,6 +192,7 @@
     renderKPIs();
     renderFlags();
     renderQuestionFlags();
+    renderTutorQuestions();
     renderStudents();
     renderBudget();
     renderBank();
@@ -291,6 +298,82 @@
     els.qflagsTbody.querySelectorAll("[data-deactivate-stem]").forEach((btn) => {
       btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-deactivate-stem"), false));
     });
+  }
+
+  function renderTutorQuestions() {
+    if (!els.tutorTbody || !els.tutorTopicSummary) return;
+    const filter = els.tutorPaperFilter ? els.tutorPaperFilter.value : "ALL";
+    const profileById = new Map(state.profiles.map((p) => [p.id, p]));
+    const topicById = new Map(state.topics.map((t) => [t.id, t]));
+
+    const rows = state.tutorQuestions.filter((q) => filter === "ALL" || q.paper === filter);
+
+    // Build top-asked topic summary chips so Blake can spot whole-class misconceptions immediately
+    const topicCounts = new Map();
+    const topicUniqueStudents = new Map();
+    for (const q of rows) {
+      if (q.is_flagged) continue;
+      const tid = q.topic_id || "unknown";
+      topicCounts.set(tid, (topicCounts.get(tid) || 0) + 1);
+      if (!topicUniqueStudents.has(tid)) topicUniqueStudents.set(tid, new Set());
+      topicUniqueStudents.get(tid).add(q.user_id);
+    }
+
+    const sortedTopics = [...topicCounts.entries()].sort((a, b) => b[1] - a[1]);
+    if (sortedTopics.length === 0) {
+      els.tutorTopicSummary.innerHTML = `<span class="faint">No Ask Tutor questions logged yet for this filter.</span>`;
+    } else {
+      els.tutorTopicSummary.innerHTML = sortedTopics
+        .map(([tid, cnt]) => {
+          const t = topicById.get(tid);
+          const label = t ? `${t.paper} · ${t.name}` : tid;
+          const stuCnt = topicUniqueStudents.get(tid)?.size || 1;
+          return `<span class="pill accent">${esc(label)}: <strong>${cnt}</strong> (${stuCnt} student${stuCnt === 1 ? "" : "s"})</span>`;
+        })
+        .join("");
+    }
+
+    if (!rows.length) {
+      els.tutorTbody.innerHTML = `<tr><td colspan="5" class="muted">No Ask Tutor exchanges recorded yet.</td></tr>`;
+      return;
+    }
+
+    const kindLabel = (k) => {
+      if (k === "explain_concept") return "Explain concept";
+      if (k === "similar_example") return "Similar example";
+      if (k === "how_to_start") return "How to start";
+      return "Custom question";
+    };
+
+    els.tutorTbody.innerHTML = rows
+      .map((q) => {
+        const prof = profileById.get(q.user_id);
+        const topic = topicById.get(q.topic_id);
+        const stem = state.allStemsById.get(q.stem_id);
+        const pillCls = q.is_flagged ? "danger" : q.quick_prompt_kind === "custom" ? "accent" : "good";
+        const typeText = q.is_flagged ? `Flagged: ${q.verdict}` : kindLabel(q.quick_prompt_kind);
+        return `
+          <tr>
+            <td class="mono">${esc(formatDateTime(q.created_at))}</td>
+            <td>${esc(formatStudentLabel(prof))}</td>
+            <td>
+              <div>${esc(topic ? `${topic.paper} · ${topic.name}` : q.topic_id || "—")}</div>
+              <div class="faint mono">${esc(stem?.source_ref || q.stem_id || "")}</div>
+            </td>
+            <td><span class="pill ${pillCls}">${esc(typeText)}</span></td>
+            <td>
+              <div><strong>Q:</strong> ${esc(q.student_question)}</div>
+              <details style="margin-top:4px;">
+                <summary class="faint" style="cursor:pointer;">Show tutor explanation</summary>
+                <div class="tutor-admin-reply" style="margin-top:6px;white-space:pre-wrap;font-size:12.5px;line-height:1.5;">${esc(q.tutor_reply)}</div>
+              </details>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    renderMath(els.tutorTbody);
   }
 
   async function reviewFlaggedStem(stemId, reactivate) {
@@ -647,6 +730,8 @@
     } catch (_e) { /* ignore */ }
     applyRosterStatus();
     renderFlags();
+    renderQuestionFlags();
+    renderTutorQuestions();
     renderStudents();
     if (state.selectedUserId) {
       const prof = state.profiles.find((p) => p.id === state.selectedUserId);
@@ -660,7 +745,7 @@
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-tab");
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      ["flags", "qflags", "students", "budget", "bank"].forEach((id) => {
+      ["flags", "qflags", "tutor", "students", "budget", "bank"].forEach((id) => {
         const el = document.getElementById(`tab-${id}`);
         if (el) el.classList.toggle("hidden", id !== target);
       });
@@ -669,6 +754,10 @@
 
   if (els.clearAllCooldownsBtn) {
     els.clearAllCooldownsBtn.addEventListener("click", clearAllActiveCooldowns);
+  }
+
+  if (els.tutorPaperFilter) {
+    els.tutorPaperFilter.addEventListener("change", renderTutorQuestions);
   }
 
   els.studentFilter.addEventListener("change", renderStudents);

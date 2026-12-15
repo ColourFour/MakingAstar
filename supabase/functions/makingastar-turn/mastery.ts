@@ -15,6 +15,7 @@ export interface MasteryUpdateInput {
   hintLevelGiven: number;
   revealedWorkedSolution: boolean;
   isTransferStem: boolean;
+  usedTutorHelp?: boolean;
   errorType: LearnerErrorType | null;
   // Optional pre-fetched mastery row to avoid a duplicate SELECT round-trip
   // deno-lint-ignore no-explicit-any
@@ -129,7 +130,8 @@ export async function updateMasteryAndErrors(
   const unaided =
     input.verdict === "correct" &&
     input.attemptsBeforeTurn === 0 &&
-    input.hintLevelBeforeTurn === 0;
+    input.hintLevelBeforeTurn === 0 &&
+    !input.usedTutorHelp;
 
   const delta = computeMasteryDelta({
     difficulty: input.difficulty,

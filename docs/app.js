@@ -254,6 +254,10 @@
     pendingTicker: null,
     cooldownTimer: null,
     activeWarningBanner: null, // { kind: "warn"|"danger", text: string }
+    tutorDrawerOpen: false,
+    tutorMessagesByKey: {}, // { "<sessionId>:<stemId>": Array<row> }
+    tutorSending: false,
+    tutorPendingText: null,
   };
 
   // DOM refs
@@ -276,11 +280,25 @@
     toggleSidebarBtn: document.getElementById("toggle-sidebar-btn"),
     topbarTitle: document.getElementById("topbar-title"),
     paperSelect: document.getElementById("paper-select"),
+    aboutTutorBtn: document.getElementById("about-tutor-btn"),
+    askTutorBtn: document.getElementById("ask-tutor-btn"),
     stagePill: document.getElementById("stage-pill"),
     endSessionBtn: document.getElementById("end-session-btn"),
     statusBanner: document.getElementById("status-banner"),
     threadScroll: document.getElementById("thread-scroll"),
     threadInner: document.getElementById("thread-inner"),
+
+    tutorDrawer: document.getElementById("tutor-drawer"),
+    tutorDrawerRemaining: document.getElementById("tutor-drawer-remaining"),
+    tutorDrawerCloseBtn: document.getElementById("tutor-drawer-close-btn"),
+    tutorDrawerMessages: document.getElementById("tutor-drawer-messages"),
+    tutorDrawerForm: document.getElementById("tutor-drawer-form"),
+    tutorDrawerInput: document.getElementById("tutor-drawer-input"),
+    tutorDrawerSendBtn: document.getElementById("tutor-drawer-send-btn"),
+
+    welcomeIntroOverlay: document.getElementById("welcome-intro-overlay"),
+    welcomeIntroTitle: document.getElementById("welcome-intro-title"),
+    welcomeIntroDismissBtn: document.getElementById("welcome-intro-dismiss-btn"),
 
     composerForm: document.getElementById("composer-form"),
     composerLines: document.getElementById("composer-lines"),
@@ -885,13 +903,16 @@
         state.activeTurns = [];
         state.activeStem = null;
         state.activeParts = [];
+        syncAskTutorButton();
         renderThread();
       }
+      maybeShowWelcomeIntro(false);
     } else {
       state.activeSessionId = null;
       state.activeTurns = [];
       state.activeStem = null;
       state.activeParts = [];
+      syncAskTutorButton();
       renderOnboardingOverlay();
       renderThread();
     }
@@ -1006,6 +1027,10 @@
     state.activeTurns = turns;
     state.activeStem = session.current_stem_id ? state.stemsById[session.current_stem_id] || null : null;
     state.activeParts = session.current_stem_id ? state.partsByStemId[session.current_stem_id] || [] : [];
+    syncAskTutorButton();
+    if (state.tutorDrawerOpen) {
+      loadTutorMessagesForCurrentStem().then(() => renderTutorDrawer());
+    }
     syncComposerPlaceholder();
     renderThread();
     syncComposerLockState();
@@ -1544,8 +1569,13 @@
       appendTurnsDedup([res.turn]);
     }
 
+    const prevStemId = state.activeStem?.id || null;
     state.activeStem = session.current_stem_id ? state.stemsById[session.current_stem_id] || null : null;
     state.activeParts = session.current_stem_id ? state.partsByStemId[session.current_stem_id] || [] : [];
+    syncAskTutorButton();
+    if (state.tutorDrawerOpen && state.activeStem?.id && state.activeStem.id !== prevStemId) {
+      loadTutorMessagesForCurrentStem().then(() => renderTutorDrawer());
+    }
 
     els.topbarTitle.textContent = session.title || "Practice Session";
     els.stagePill.textContent = stageLabel(session.stage);
@@ -1587,6 +1617,10 @@
         paper: state.activePaper,
         ratings: state.onboardingRatings,
       });
+      // They already read the welcome note inside onboarding
+      try {
+        localStorage.setItem(welcomeIntroStorageKey(), "1");
+      } catch (_e) { /* ignore storage errors */ }
       els.onboardingOverlay.classList.add("hidden");
       showBanner(null, "");
       if (!applyEdgeResponseDirect(res, { isNewSession: true })) {
@@ -2299,14 +2333,267 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (!els.lightbox.classList.contains("hidden")) {
+      if (els.welcomeIntroOverlay && !els.welcomeIntroOverlay.classList.contains("hidden")) {
+        dismissWelcomeIntro();
+      } else if (!els.lightbox.classList.contains("hidden")) {
         els.lightbox.classList.add("hidden");
         els.lightboxImg.src = "";
       } else if (state.mathMode) {
         setMathMode(false, { commitActive: true });
+      } else if (state.tutorDrawerOpen) {
+        setTutorDrawerOpen(false);
       }
     }
   });
+
+  /* ---------- Welcome Intro & Ask Tutor Side Drawer ---------- */
+
+  const MAX_ASK_TUTOR_PER_STEM = 5;
+
+  function welcomeIntroStorageKey() {
+    const uid = state.authUser?.id || state.profile?.username || "anon";
+    return `makingastar_welcome_intro_v1_${uid}`;
+  }
+
+  function maybeShowWelcomeIntro(force = false) {
+    if (!els.welcomeIntroOverlay) return;
+    if (!force) {
+      try {
+        if (localStorage.getItem(welcomeIntroStorageKey()) === "1") return;
+      } catch (_e) { /* ignore */ }
+    }
+    const firstName = (state.profile?.display_label || state.profile?.username || "").trim();
+    if (els.welcomeIntroTitle) {
+      els.welcomeIntroTitle.textContent = firstName
+        ? `Welcome, ${firstName} — Your Personal Math Tutor`
+        : "Your Personal Math Tutor";
+    }
+    els.welcomeIntroOverlay.classList.remove("hidden");
+  }
+
+  function dismissWelcomeIntro() {
+    if (els.welcomeIntroOverlay) {
+      els.welcomeIntroOverlay.classList.add("hidden");
+    }
+    try {
+      localStorage.setItem(welcomeIntroStorageKey(), "1");
+    } catch (_e) { /* ignore */ }
+  }
+
+  function currentTutorKey() {
+    if (!state.activeSessionId || !state.activeStem?.id) return null;
+    return `${state.activeSessionId}:${state.activeStem.id}`;
+  }
+
+  function syncAskTutorButton() {
+    if (!els.askTutorBtn) return;
+    const hasActiveQuestion = Boolean(state.activeSessionId && state.activeStem?.id);
+    els.askTutorBtn.classList.toggle("hidden", !hasActiveQuestion);
+    if (!hasActiveQuestion && state.tutorDrawerOpen) {
+      state.tutorDrawerOpen = false;
+      if (els.tutorDrawer) els.tutorDrawer.classList.add("hidden");
+    }
+    els.askTutorBtn.classList.toggle("active", state.tutorDrawerOpen && hasActiveQuestion);
+    els.askTutorBtn.setAttribute("aria-expanded", String(Boolean(state.tutorDrawerOpen && hasActiveQuestion)));
+  }
+
+  async function setTutorDrawerOpen(open) {
+    const hasActiveQuestion = Boolean(state.activeSessionId && state.activeStem?.id);
+    state.tutorDrawerOpen = Boolean(open && hasActiveQuestion);
+    if (els.tutorDrawer) {
+      els.tutorDrawer.classList.toggle("hidden", !state.tutorDrawerOpen);
+    }
+    syncAskTutorButton();
+    if (state.tutorDrawerOpen) {
+      await loadTutorMessagesForCurrentStem();
+      renderTutorDrawer();
+      if (els.tutorDrawerInput) els.tutorDrawerInput.focus();
+    }
+  }
+
+  async function loadTutorMessagesForCurrentStem() {
+    const key = currentTutorKey();
+    if (!key) return [];
+    if (Array.isArray(state.tutorMessagesByKey[key])) {
+      return state.tutorMessagesByKey[key];
+    }
+    const { data, error } = await supabaseClient
+      .from("tutor_questions")
+      .select("id, student_question, tutor_reply, verdict, quick_prompt_kind, is_flagged, created_at")
+      .eq("session_id", state.activeSessionId)
+      .eq("stem_id", state.activeStem.id)
+      .order("created_at", { ascending: true });
+    if (!error) {
+      state.tutorMessagesByKey[key] = data || [];
+    } else {
+      state.tutorMessagesByKey[key] = [];
+    }
+    return state.tutorMessagesByKey[key];
+  }
+
+  function renderTutorDrawer() {
+    if (!els.tutorDrawerMessages) return;
+    const key = currentTutorKey();
+    const rows = key && Array.isArray(state.tutorMessagesByKey[key]) ? state.tutorMessagesByKey[key] : [];
+    const answeredCount = rows.filter((r) => r.verdict === "answered").length;
+    const remaining = Math.max(0, MAX_ASK_TUTOR_PER_STEM - answeredCount);
+
+    if (els.tutorDrawerRemaining) {
+      els.tutorDrawerRemaining.textContent = `${remaining} left`;
+      els.tutorDrawerRemaining.className = remaining > 0 ? "pill accent" : "pill warn";
+    }
+
+    const partsHtml = [];
+    if (rows.length === 0 && !state.tutorSending) {
+      partsHtml.push(`
+        <div class="tutor-empty-card">
+          <strong>Need a concept refresher or a similar example?</strong>
+          Ask anything about the math behind this question — even basic rules or formulas. Your tutor will explain the concept or walk through a <em>different</em> parallel example without taking away marks.
+        </div>
+      `);
+    }
+
+    for (const r of rows) {
+      partsHtml.push(`
+        <div class="tutor-bubble-student">${formatPlainToHtml(r.student_question)}</div>
+        <div class="tutor-bubble-reply ${r.is_flagged ? "flagged" : ""}">
+          ${formatPlainToHtml(r.tutor_reply)}
+          <div class="tutor-bubble-meta">${r.is_flagged ? "Notice" : "Tutor · Concept & Example (No Marks)"}</div>
+        </div>
+      `);
+    }
+
+    if (state.tutorSending) {
+      if (state.tutorPendingText) {
+        partsHtml.push(`<div class="tutor-bubble-student">${formatPlainToHtml(state.tutorPendingText)}</div>`);
+      }
+      partsHtml.push(`
+        <div class="tutor-bubble-reply">
+          <div class="thinking-card" style="padding:2px 0;border:none;background:none;">
+            <span class="spinner-ring" aria-hidden="true">
+              <svg class="spinner-ring-svg" viewBox="0 0 28 28">
+                <circle class="spinner-track" cx="14" cy="14" r="11"></circle>
+                <circle class="spinner-arc" cx="14" cy="14" r="11"></circle>
+              </svg>
+            </span>
+            <span>Preparing explanation &amp; example…</span>
+          </div>
+        </div>
+      `);
+    }
+
+    els.tutorDrawerMessages.innerHTML = partsHtml.join("");
+    renderMath(els.tutorDrawerMessages);
+    els.tutorDrawerMessages.scrollTop = els.tutorDrawerMessages.scrollHeight;
+
+    const disabled = state.tutorSending || remaining <= 0;
+    if (els.tutorDrawerInput) {
+      els.tutorDrawerInput.disabled = disabled;
+      els.tutorDrawerInput.placeholder =
+        remaining <= 0
+          ? "Limit reached on this question — try writing your working on the left!"
+          : "Ask any math concept question or request a similar example...";
+    }
+    if (els.tutorDrawerSendBtn) {
+      els.tutorDrawerSendBtn.disabled = disabled;
+    }
+    if (els.tutorDrawer) {
+      els.tutorDrawer.querySelectorAll(".tutor-quick-chip").forEach((chip) => {
+        chip.disabled = disabled;
+      });
+    }
+  }
+
+  async function submitAskTutor(questionText, quickKind = "custom") {
+    const text = String(questionText || "").trim();
+    const key = currentTutorKey();
+    if (!text || !key || state.tutorSending) return;
+
+    state.tutorSending = true;
+    state.tutorPendingText = text;
+    if (quickKind === "custom" && els.tutorDrawerInput) {
+      els.tutorDrawerInput.value = "";
+    }
+    renderTutorDrawer();
+
+    try {
+      const res = await invokeTutorFunction({
+        action: "ask_tutor",
+        session_id: state.activeSessionId,
+        message: text,
+        quick_prompt_kind: quickKind,
+      });
+
+      if (res.profile) {
+        state.profile = { ...state.profile, ...res.profile };
+      }
+      if (res.penalty?.warning_banner && !res.penalty.is_locked && !(res.penalty.cooldown_seconds > 0)) {
+        state.activeWarningBanner = {
+          kind: Number(res.penalty.new_strike_count ?? 1) >= 2 ? "danger" : "warn",
+          text: res.penalty.warning_banner,
+        };
+      }
+      if (res.entry) {
+        if (!Array.isArray(state.tutorMessagesByKey[key])) {
+          state.tutorMessagesByKey[key] = [];
+        }
+        state.tutorMessagesByKey[key].push(res.entry);
+      }
+      syncComposerLockState();
+    } catch (err) {
+      showBanner("warn", err.message || "Could not reach Ask Tutor right now.", { dismissible: true });
+    } finally {
+      state.tutorSending = false;
+      state.tutorPendingText = null;
+      renderTutorDrawer();
+      if (els.tutorDrawerInput && !els.tutorDrawerInput.disabled) {
+        els.tutorDrawerInput.focus();
+      }
+    }
+  }
+
+  if (els.aboutTutorBtn) {
+    els.aboutTutorBtn.addEventListener("click", () => maybeShowWelcomeIntro(true));
+  }
+  if (els.welcomeIntroDismissBtn) {
+    els.welcomeIntroDismissBtn.addEventListener("click", dismissWelcomeIntro);
+  }
+  if (els.welcomeIntroOverlay) {
+    els.welcomeIntroOverlay.addEventListener("click", (e) => {
+      if (e.target === els.welcomeIntroOverlay) dismissWelcomeIntro();
+    });
+  }
+  if (els.askTutorBtn) {
+    els.askTutorBtn.addEventListener("click", () => setTutorDrawerOpen(!state.tutorDrawerOpen));
+  }
+  if (els.tutorDrawerCloseBtn) {
+    els.tutorDrawerCloseBtn.addEventListener("click", () => setTutorDrawerOpen(false));
+  }
+  if (els.tutorDrawer) {
+    els.tutorDrawer.querySelectorAll(".tutor-quick-chip").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const kind = chip.getAttribute("data-kind") || "custom";
+        const prompt = chip.getAttribute("data-prompt") || chip.textContent.trim();
+        submitAskTutor(prompt, kind);
+      });
+    });
+  }
+  if (els.tutorDrawerForm) {
+    els.tutorDrawerForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (els.tutorDrawerInput) {
+        submitAskTutor(els.tutorDrawerInput.value, "custom");
+      }
+    });
+  }
+  if (els.tutorDrawerInput) {
+    els.tutorDrawerInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        submitAskTutor(els.tutorDrawerInput.value, "custom");
+      }
+    });
+  }
 
   /* ---------- Bootstrap Auth Session ---------- */
 

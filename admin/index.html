@@ -57,6 +57,7 @@
     <nav class="tabs" aria-label="Admin sections">
       <button class="tab-btn active" data-tab="flags" type="button">Flagged Misuse</button>
       <button class="tab-btn" data-tab="qflags" type="button">Flagged Questions</button>
+      <button class="tab-btn" data-tab="tutor" type="button">Ask Tutor Insights</button>
       <button class="tab-btn" data-tab="students" type="button">Students &amp; Profiles</button>
       <button class="tab-btn" data-tab="budget" type="button">Budget &amp; Usage</button>
       <button class="tab-btn" data-tab="bank" type="button">Question Bank</button>
@@ -133,6 +134,40 @@
               </tr>
             </thead>
             <tbody id="qflags-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 1c: Ask Tutor Insights (Whole-Class Question Patterns) -->
+      <section id="tab-tutor" class="card hidden">
+        <div class="toolbar-row">
+          <div>
+            <strong>Ask Tutor Insights — Whole-Class Question Patterns</strong>
+            <div class="faint">Every conceptual question and example request students submit in the Ask Tutor drawer is saved here so you can spot common class-wide gaps.</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <select id="tutor-paper-filter" class="input" style="padding:5px 8px;font-size:12.5px;">
+              <option value="ALL">All Papers</option>
+              <option value="P1">AS (P1)</option>
+              <option value="P3">A2 (P3)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="tutor-topic-summary" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;"></div>
+
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Student</th>
+                <th>Topic</th>
+                <th>Type</th>
+                <th>Question &amp; Tutor Reply</th>
+              </tr>
+            </thead>
+            <tbody id="tutor-tbody"></tbody>
           </table>
         </div>
       </section>
