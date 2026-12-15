@@ -7,6 +7,7 @@ import {
   detectObviousMisuse,
   effectiveStrikeCount,
   isHintRequestWithoutAttempt,
+  isOutOfCurriculumReport,
   MAX_MESSAGE_LENGTH,
   RATE_LIMIT_MAX_TURNS,
   RATE_LIMIT_WINDOW_MS,
@@ -368,6 +369,173 @@ function buildPngOnlyOpeningReply(params: {
     return `${intro}${lead} Enter your working for all parts below (${formatPartLabelsList(labels)}).`;
   }
   return `${intro}${lead}`;
+}
+
+// deno-lint-ignore no-explicit-any
+async function flagAndAdvanceToNextQuestion(params: {
+  // deno-lint-ignore no-explicit-any
+  service: any;
+  userId: string;
+  session: SessionRow;
+  rawNote: string;
+  activeMode: "deepseek" | "mock";
+  profile: ProfileRow;
+}): Promise<Response> {
+  const { service, userId, session, rawNote, activeMode, profile } = params;
+  const flaggedStemId = session.current_stem_id;
+  if (!flaggedStemId) {
+    return jsonResponse({ error: "No active question to flag." }, 400);
+  }
+
+  const [{ data: oldStem }, { data: sessTurns }, { data: userFlags }] = await Promise.all([
+    service.from("question_stems").select("source_ref").eq("id", flaggedStemId).maybeSingle(),
+    service
+      .from("turns")
+      .select("turn_index, stem_id")
+      .eq("session_id", session.id)
+      .order("turn_index", { ascending: true }),
+    service.from("question_flags").select("stem_id").eq("user_id", userId),
+  ]);
+
+  const oldSourceRef = oldStem?.source_ref ?? flaggedStemId;
+  const seenStems = new Set<string>([flaggedStemId]);
+  let maxTurnIdx = 0;
+  for (const t of sessTurns || []) {
+    if (t.stem_id) seenStems.add(t.stem_id);
+    if (t.turn_index > maxTurnIdx) maxTurnIdx = t.turn_index;
+  }
+  for (const f of userFlags || []) {
+    if (f.stem_id) seenStems.add(f.stem_id);
+  }
+
+  // Record flag for teacher review + mark stem seen for this student (no strike, no mastery penalty)
+  const { data: flagRow, error: flagErr } = await service
+    .from("question_flags")
+    .insert({
+      stem_id: flaggedStemId,
+      user_id: userId,
+      session_id: session.id,
+      reason: "not_in_curriculum",
+      student_note: rawNote.slice(0, 500),
+      status: "open",
+    })
+    .select("id")
+    .single();
+
+  if (flagErr) {
+    return jsonResponse({ error: `Could not record question flag: ${flagErr.message}` }, 500);
+  }
+
+  await recordTutorSeenStem(service, userId, flaggedStemId);
+
+  // Pick a fresh replacement question immediately
+  const { stem: nextStem, firstPart: nextFirstPart } = await pickNextStemForStudent(
+    service,
+    userId,
+    session.paper,
+    { excludeStemIds: seenStems, preferEasyWin: true },
+  );
+  await recordTutorSeenStem(service, userId, nextStem.id);
+
+  const [{ data: nextTopicRow }, { data: nextPartsData }] = await Promise.all([
+    service.from("topics").select("name").eq("id", nextFirstPart.topic_id).maybeSingle(),
+    service
+      .from("question_parts")
+      .select("part_label, part_order, marks")
+      .eq("stem_id", nextStem.id)
+      .order("part_order", { ascending: true }),
+  ]);
+
+  const nextStemParts = (nextPartsData || []).length > 0
+    ? (nextPartsData as { part_label: string; marks: number }[])
+    : [{ part_label: nextFirstPart.part_label, marks: nextFirstPart.marks }];
+  const nextTotalMarks =
+    nextStemParts.reduce((sum, p) => sum + Number(p.marks || 0), 0) ||
+    nextStem.total_marks ||
+    nextFirstPart.marks;
+  const nextTopicName = nextTopicRow?.name ?? `${session.paper} Practice`;
+
+  const { data: updatedSession, error: upSessErr } = await service
+    .from("sessions")
+    .update({
+      title: `${nextStem.source_ref}${nextTopicName ? ` · ${nextTopicName}` : ""}`,
+      stage: "attempt",
+      is_transfer: false,
+      selection_strategy: "easy_win",
+      current_stem_id: nextStem.id,
+      current_part_id: nextFirstPart.id,
+      hint_level: 0,
+      attempts_on_part: 0,
+      prior_part_context: [],
+      state_summary: `Paper ${session.paper}, Stem ${nextStem.source_ref} (after flagging ${oldSourceRef} as not in curriculum).`,
+    })
+    .eq("id", session.id)
+    .select("*")
+    .single();
+
+  if (upSessErr) {
+    return jsonResponse({ error: `Could not advance after flagging: ${upSessErr.message}` }, 500);
+  }
+
+  const flagAckReply =
+    `Thanks for letting us know — I've flagged **${oldSourceRef}** for your teacher to review and moved you to a fresh question (no penalty).`;
+  const nextOpeningReply = buildPngOnlyOpeningReply({
+    topicName: nextTopicName,
+    parts: nextStemParts,
+  });
+
+  const { error: insErr } = await service.from("turns").insert([
+    {
+      session_id: session.id,
+      user_id: userId,
+      turn_index: maxTurnIdx + 1,
+      stem_id: flaggedStemId,
+      part_id: session.current_part_id,
+      stage_before: session.stage,
+      stage_after: "summary",
+      student_message: rawNote,
+      tutor_reply: flagAckReply,
+      verdict: "system",
+      awarded_marks: 0,
+      max_marks: 0,
+      marks_breakdown: [],
+      hint_level_given: 0,
+      is_flagged: true,
+      flag_reason: "not_in_curriculum",
+    },
+    {
+      session_id: session.id,
+      user_id: userId,
+      turn_index: maxTurnIdx + 2,
+      stem_id: nextStem.id,
+      part_id: nextFirstPart.id,
+      stage_before: "summary",
+      stage_after: "attempt",
+      student_message: "",
+      tutor_reply: nextOpeningReply,
+      verdict: "system",
+      awarded_marks: 0,
+      max_marks: nextTotalMarks,
+      marks_breakdown: [],
+      hint_level_given: 0,
+      is_flagged: false,
+    },
+  ]);
+
+  if (insErr) {
+    return jsonResponse({ error: `Could not record flagged transition: ${insErr.message}` }, 500);
+  }
+
+  return jsonResponse({
+    ok: true,
+    mode: activeMode,
+    flagged: true,
+    flag_id: flagRow?.id ?? null,
+    flagged_stem_id: flaggedStemId,
+    next_stem_id: nextStem.id,
+    session: updatedSession,
+    profile,
+  });
 }
 
 // deno-lint-ignore no-explicit-any
@@ -736,6 +904,18 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
 
       const nextTurnIndex = (lastTurn?.turn_index ?? 0) + 1;
+
+      // 0. Check for out-of-curriculum report BEFORE misuse checks (zero strike, zero mastery penalty)
+      if (isOutOfCurriculumReport(rawMessage)) {
+        return await flagAndAdvanceToNextQuestion({
+          service,
+          userId,
+          session,
+          rawNote: rawMessage,
+          activeMode,
+          profile: typedProfile,
+        });
+      }
 
       // 1. Pre-LLM deterministic misuse check (zero LLM engagement)
       const obviousMisuse = detectObviousMisuse(rawMessage);
@@ -1480,6 +1660,43 @@ Deno.serve(async (req: Request) => {
       }
 
       return jsonResponse({ ok: true, urls });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 3d: report_question (Student flags question as not in curriculum & skips cleanly)
+    // ------------------------------------------------------------------------
+    if (action === "report_question") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      const note = typeof body.note === "string" && body.note.trim()
+        ? body.note.trim()
+        : "[Flagged: Not part of our curriculum]";
+      if (!sessionId) {
+        return jsonResponse({ error: "session_id is required" }, 400);
+      }
+
+      const { data: sessionRow, error: sessErr } = await service
+        .from("sessions")
+        .select("*")
+        .eq("id", sessionId)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      if (sessErr || !sessionRow) {
+        return jsonResponse({ error: "Session not found" }, 404);
+      }
+      const session = sessionRow as SessionRow;
+      if (session.stage === "completed") {
+        return jsonResponse({ error: "Session already finished." }, 400);
+      }
+
+      return await flagAndAdvanceToNextQuestion({
+        service,
+        userId,
+        session,
+        rawNote: note,
+        activeMode,
+        profile: typedProfile,
+      });
     }
 
     // ------------------------------------------------------------------------

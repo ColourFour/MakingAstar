@@ -194,6 +194,25 @@ const OFF_TOPIC_PATTERNS = [
   /\b(weather\s+in|cook\s+a\s+recipe|who\s+won\s+the\s+(game|match|election))\b/i,
 ];
 
+const OUT_OF_CURRICULUM_PATTERNS = [
+  /\b(not|isn['’]?t|isnt|aren['’]?t|arent|wasn['’]?t|wasnt|no\s+longer)\s+(part\s+of\s+|in\s+|on\s+)?(the\s+|our\s+|this\s+)?(curriculum|syllabus|course|p1|p3|paper\s*[13]|exam)\b/i,
+  /\b(out\s+of|off|removed\s+from|dropped\s+from|outside)\s+(the\s+|our\s+)?(curriculum|syllabus)\b/i,
+  /\bold\s+(curriculum|syllabus)\b/i,
+  /\bwrong\s+(paper|course|syllabus|curriculum|level)\b/i,
+  /\b(we\s+)?(haven['’]?t|havent|have\s+not|didn['’]?t|didnt|did\s+not|never)\s+(learned|learnt|covered|studied|done|been\s+taught)\s+(this|that|it)\b/i,
+  /\b(flag|report|skip)\s+(this\s+)?(question|problem)\s*(as\s+)?(not\s+in|out\s+of|off)?\s*(the\s+)?(curriculum|syllabus)?\b/i,
+];
+
+/**
+ * Detects when a student flags that the current question is not part of their syllabus/curriculum.
+ * Checked BEFORE misuse gates so students are never penalized for reporting an out-of-syllabus problem.
+ */
+export function isOutOfCurriculumReport(rawMessage: string): boolean {
+  const msg = rawMessage.trim();
+  if (!msg || msg.length > 350) return false;
+  return OUT_OF_CURRICULUM_PATTERNS.some((re) => re.test(msg));
+}
+
 /**
  * Fast deterministic misuse gate run before any LLM call (0 token cost).
  */

@@ -246,6 +246,9 @@
     partsByStemId: {},
     signedMarkSchemes: {},
     onboardingRatings: {},
+    onboardingStepIdx: 0,
+    composerLines: [], // [{ kind: "math"|"text", value: string }]
+    mathMode: false,
     sending: false,
     pendingRequest: null, // { kind: "send"|"reveal"|"next"|"start"|"end", studentMessage?: string, stepIdx: number }
     pendingTicker: null,
@@ -279,16 +282,16 @@
     threadInner: document.getElementById("thread-inner"),
 
     composerForm: document.getElementById("composer-form"),
+    composerLines: document.getElementById("composer-lines"),
     composerInput: document.getElementById("composer-input"),
     charCount: document.getElementById("char-count"),
     sendBtn: document.getElementById("send-btn"),
     mathToggleBtn: document.getElementById("math-toggle-btn"),
     partTemplateBtn: document.getElementById("part-template-btn"),
-    mathDrawer: document.getElementById("math-drawer"),
-    mathCloseBtn: document.getElementById("math-close-btn"),
+    mathToolbar: document.getElementById("math-toolbar"),
     mathField: document.getElementById("math-field"),
+    mathAddLineBtn: document.getElementById("math-add-line-btn"),
     mathClearBtn: document.getElementById("math-clear-btn"),
-    mathInsertBtn: document.getElementById("math-insert-btn"),
     katexPreview: document.getElementById("katex-preview"),
     katexPreviewBody: document.getElementById("katex-preview-body"),
 
@@ -296,7 +299,9 @@
     onboardingTitle: document.getElementById("onboarding-modal-title"),
     onboardingSubtitle: document.getElementById("onboarding-modal-subtitle"),
     onboardingPaperSelect: document.getElementById("onboarding-paper-select"),
+    onboardingProgressBar: document.getElementById("onboarding-progress-bar"),
     onboardingTopicList: document.getElementById("onboarding-topic-list"),
+    onboardingBackBtn: document.getElementById("onboarding-back-btn"),
     submitOnboardingBtn: document.getElementById("submit-onboarding-btn"),
 
     lightbox: document.getElementById("lightbox"),
@@ -492,6 +497,9 @@
     next: [
       { title: "Selecting your next question...", sub: "Choosing the best CAIE 9709 follow-up for your profile" },
     ],
+    report: [
+      { title: "Flagging question & loading a replacement...", sub: "Recording your syllabus report for your teacher (no penalty)" },
+    ],
     start: [
       { title: "Starting your session...", sub: "Picking an approachable past-paper question to build momentum" },
     ],
@@ -624,14 +632,15 @@
     if (els.partTemplateBtn) {
       els.partTemplateBtn.disabled = disableInput;
     }
-    if (disableInput && !els.mathDrawer.classList.contains("hidden")) {
-      setMathDrawerOpen(false);
+    if (disableInput && state.mathMode) {
+      setMathMode(false, { commitActive: false });
     }
 
+    const totalComposed = composeFullSubmissionText();
     els.sendBtn.disabled =
       disableInput ||
-      els.composerInput.value.trim().length === 0 ||
-      els.composerInput.value.length > CFG.MAX_MESSAGE_LENGTH;
+      totalComposed.trim().length === 0 ||
+      totalComposed.length > CFG.MAX_MESSAGE_LENGTH;
     els.newSessionBtn.disabled = state.sending || locked || needsOnboarding;
     if (els.endSessionBtn) {
       const showFinish = Boolean(activeSession && activeSession.stage !== "completed" && !needsOnboarding);
@@ -647,18 +656,125 @@
     }, 1000);
   }
 
-  /* ---------- Math Drawer Toggle (Clean Open + Guaranteed Close) ---------- */
+  /* ---------- Unified Visual Math Composer (Zero Raw LaTeX Shown) ---------- */
 
-  function setMathDrawerOpen(open) {
-    els.mathDrawer.classList.toggle("hidden", !open);
-    els.mathToggleBtn.classList.toggle("active", open);
-    els.mathToggleBtn.setAttribute("aria-expanded", String(open));
-    els.mathToggleBtn.setAttribute("aria-pressed", String(open));
-
-    if (open) {
-      if (els.mathField) {
-        els.mathField.focus();
+  function composeFullSubmissionText() {
+    const out = [];
+    for (const line of state.composerLines) {
+      if (line.kind === "math" && line.value.trim()) {
+        out.push(`$${line.value.trim()}$`);
+      } else if (line.value.trim()) {
+        out.push(line.value.trim());
       }
+    }
+    if (state.mathMode) {
+      const liveMath = (els.mathField?.value || "").trim();
+      if (liveMath) out.push(`$${liveMath}$`);
+    } else {
+      const liveText = els.composerInput.value.trim();
+      if (liveText) out.push(liveText);
+    }
+    return out.join("\n");
+  }
+
+  function renderComposerLines() {
+    if (!els.composerLines) return;
+    if (!state.composerLines.length) {
+      els.composerLines.classList.add("hidden");
+      els.composerLines.innerHTML = "";
+      return;
+    }
+
+    els.composerLines.classList.remove("hidden");
+    els.composerLines.innerHTML = state.composerLines
+      .map((line, idx) => {
+        const displaySrc = line.kind === "math" ? `$${line.value}$` : autoFormatStudentMath(line.value);
+        return `
+          <div class="composer-line-item" data-line-idx="${idx}" title="Click to edit this line">
+            <div class="composer-line-body">${formatPlainToHtml(displaySrc)}</div>
+            <button class="composer-line-remove" type="button" data-remove-idx="${idx}" aria-label="Remove line" title="Remove line">✕</button>
+          </div>
+        `;
+      })
+      .join("");
+    renderMath(els.composerLines);
+
+    els.composerLines.querySelectorAll(".composer-line-remove").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const idx = Number(btn.getAttribute("data-remove-idx"));
+        if (Number.isInteger(idx) && idx >= 0 && idx < state.composerLines.length) {
+          state.composerLines.splice(idx, 1);
+          renderComposerLines();
+          updateComposerMetrics();
+        }
+      });
+    });
+
+    els.composerLines.querySelectorAll(".composer-line-item").forEach((row) => {
+      row.addEventListener("click", () => {
+        const idx = Number(row.getAttribute("data-line-idx"));
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.composerLines.length) return;
+        const [item] = state.composerLines.splice(idx, 1);
+        renderComposerLines();
+        if (item.kind === "math") {
+          setMathMode(true, { commitActive: true });
+          if (els.mathField) {
+            els.mathField.value = item.value;
+            els.mathField.focus();
+          }
+        } else {
+          setMathMode(false, { commitActive: true });
+          els.composerInput.value = item.value;
+          els.composerInput.focus();
+        }
+        updateComposerMetrics();
+      });
+    });
+  }
+
+  function commitActiveMathLine() {
+    const latex = (els.mathField?.value || "").trim();
+    if (!latex) return false;
+    state.composerLines.push({ kind: "math", value: latex });
+    els.mathField.value = "";
+    renderComposerLines();
+    updateComposerMetrics();
+    return true;
+  }
+
+  function commitActiveTextLine() {
+    const txt = els.composerInput.value.trim();
+    if (!txt) return false;
+    state.composerLines.push({ kind: "text", value: txt });
+    els.composerInput.value = "";
+    renderComposerLines();
+    updateComposerMetrics();
+    return true;
+  }
+
+  function setMathMode(open, options = { commitActive: true }) {
+    const shouldCommit = options?.commitActive !== false;
+    if (open && !state.mathMode) {
+      if (shouldCommit) commitActiveTextLine();
+    } else if (!open && state.mathMode) {
+      if (shouldCommit) commitActiveMathLine();
+    }
+
+    state.mathMode = Boolean(open);
+    els.mathToolbar.classList.toggle("hidden", !state.mathMode);
+    els.mathField.classList.toggle("hidden", !state.mathMode);
+    els.composerInput.classList.toggle("hidden", state.mathMode);
+    if (state.mathMode) {
+      els.katexPreview.classList.add("hidden");
+    }
+
+    els.mathToggleBtn.classList.toggle("active", state.mathMode);
+    els.mathToggleBtn.setAttribute("aria-expanded", String(state.mathMode));
+    els.mathToggleBtn.setAttribute("aria-pressed", String(state.mathMode));
+
+    if (state.mathMode) {
+      if (els.mathField) els.mathField.focus();
     } else {
       if (els.mathField && typeof els.mathField.blur === "function") {
         els.mathField.blur();
@@ -674,6 +790,7 @@
         els.composerInput.focus();
       }
     }
+    updateComposerMetrics();
   }
 
   /* ---------- Data Loading (SELECT-only RLS) ---------- */
@@ -897,47 +1014,55 @@
       els.onboardingPaperSelect.value = state.activePaper;
     }
 
-    const cardsHtml = state.topics
-      .map((topic) => {
-        const current = state.onboardingRatings[topic.id] ?? 5;
-        const guide = TOPIC_SYLLABUS_GUIDE[topic.code] || {
-          desc: "CAIE 9709 syllabus topic — rate how confident you feel solving past-paper exam questions.",
-          formulas: "",
-          svg: "",
-        };
+    const total = state.topics.length;
+    if (!total) {
+      els.onboardingTopicList.innerHTML = "";
+      return;
+    }
 
-        const buttons = Array.from({ length: 11 }, (_, n) => {
-          const sel = n === current ? "selected" : "";
-          return `<button class="rating-pill ${sel}" type="button" data-topic="${escapeHtml(topic.id)}" data-val="${n}">${n}</button>`;
-        }).join("");
+    state.onboardingStepIdx = Math.max(0, Math.min(total - 1, state.onboardingStepIdx));
+    const idx = state.onboardingStepIdx;
+    const topic = state.topics[idx];
+    const current = state.onboardingRatings[topic.id] ?? 5;
+    const guide = TOPIC_SYLLABUS_GUIDE[topic.code] || {
+      desc: "CAIE 9709 syllabus topic — rate how confident you feel solving past-paper exam questions.",
+      formulas: "",
+      svg: "",
+    };
 
-        return `
-          <article class="topic-rating-row">
-            <div class="topic-rating-head">
-              <div class="topic-rating-title">
-                <span class="topic-rating-code">${escapeHtml(topic.code)}</span>
-                ${escapeHtml(topic.name)}
-              </div>
-              <span class="topic-rating-val" id="rating-val-${escapeHtml(topic.id)}">${current} / 10</span>
-            </div>
-            <div class="topic-rating-body">
-              <div class="topic-rating-info">
-                <p class="topic-syllabus-desc">${formatPlainToHtml(guide.desc)}</p>
-                ${guide.formulas ? `<div class="topic-formula-strip">${formatPlainToHtml(guide.formulas)}</div>` : ""}
-              </div>
-              ${guide.svg ? `<div class="topic-visual-box">${guide.svg}</div>` : ""}
-            </div>
-            <div class="rating-scale">${buttons}</div>
-            <div class="scale-legend">
-              <span>0 — know nothing</span>
-              <span>10 — know everything</span>
-            </div>
-          </article>
-        `;
-      })
-      .join("");
+    if (els.onboardingProgressBar) {
+      els.onboardingProgressBar.style.width = `${Math.round(((idx + 1) / total) * 100)}%`;
+    }
 
-    els.onboardingTopicList.innerHTML = cardsHtml;
+    const buttons = Array.from({ length: 11 }, (_, n) => {
+      const sel = n === current ? "selected" : "";
+      return `<button class="rating-pill ${sel}" type="button" data-topic="${escapeHtml(topic.id)}" data-val="${n}">${n}</button>`;
+    }).join("");
+
+    els.onboardingTopicList.innerHTML = `
+      <article class="topic-rating-row single-step">
+        <div class="topic-rating-head">
+          <div class="topic-rating-title">
+            <span class="topic-rating-code">${escapeHtml(topic.code)}</span>
+            ${escapeHtml(topic.name)}
+          </div>
+          <span class="topic-rating-val" id="rating-val-${escapeHtml(topic.id)}">${current} / 10</span>
+        </div>
+        <div class="topic-rating-body">
+          <div class="topic-rating-info">
+            <p class="topic-syllabus-desc">${formatPlainToHtml(guide.desc)}</p>
+            ${guide.formulas ? `<div class="topic-formula-strip">${formatPlainToHtml(guide.formulas)}</div>` : ""}
+          </div>
+          ${guide.svg ? `<div class="topic-visual-box">${guide.svg}</div>` : ""}
+        </div>
+        <div class="rating-scale">${buttons}</div>
+        <div class="scale-legend">
+          <span>0 — know nothing</span>
+          <span>10 — know everything</span>
+        </div>
+      </article>
+    `;
+
     renderMath(els.onboardingTopicList);
 
     els.onboardingTopicList.querySelectorAll(".rating-pill").forEach((btn) => {
@@ -952,6 +1077,18 @@
         });
       });
     });
+
+    if (els.onboardingBackBtn) {
+      els.onboardingBackBtn.classList.toggle("hidden", idx === 0);
+      els.onboardingBackBtn.disabled = state.sending;
+    }
+
+    if (els.submitOnboardingBtn && !state.sending) {
+      els.submitOnboardingBtn.textContent =
+        idx < total - 1
+          ? `Save Rating & Next ${idx + 1}/${total} →`
+          : `Save Ratings & Start First Question →`;
+    }
 
     els.onboardingOverlay.classList.remove("hidden");
   }
@@ -1024,11 +1161,16 @@
         ? `<div class="question-text-fallback">${formatPlainToHtml(stem.prompt_text)}</div>`
         : "";
 
+    const flagBtnHtml =
+      isCurrentStem && session.stage !== "completed" && session.stage !== "summary"
+        ? `<button class="btn-flag-q" type="button" data-action="report-question" title="Flag this question as not part of our curriculum and move to the next question">⚑ Not in syllabus</button>`
+        : "";
+
     return `
       <article class="question-card">
         <div class="question-meta">
           <span class="question-ref">${escapeHtml(stem.paper)} · ${escapeHtml(stem.source_ref)}</span>
-          <div class="part-pills">${pillsHtml}</div>
+          <div class="part-pills">${pillsHtml}${flagBtnHtml}</div>
         </div>
         ${imgHtml}
         ${diagramHtml}
@@ -1142,6 +1284,19 @@
             .join("")
         : "";
 
+      let totalBadgeHtml = "";
+      if (
+        markPills.length > 0 &&
+        Number(turn.max_marks ?? 0) > 0 &&
+        turn.verdict !== "system" &&
+        turn.verdict !== "clarification"
+      ) {
+        const earnedM = Number(turn.awarded_marks ?? 0);
+        const maxM = Number(turn.max_marks ?? 0);
+        const totalCls = earnedM >= maxM ? "good" : earnedM > 0 ? "accent" : "warn";
+        totalBadgeHtml = `<span class="marks-total-badge ${totalCls}"><strong>TOTAL: ${earnedM}/${maxM}</strong></span>`;
+      }
+
       const msCardHtml = renderMarkSchemePngCard(turn);
       const isExplanationTurn = turn.stage_after === "teach" || Boolean(msCardHtml);
       const bubbleClass = isExplanationTurn ? "msg-bubble explanation-box" : "msg-bubble";
@@ -1153,6 +1308,7 @@
           <div class="msg-meta">
             <span>${escapeHtml(stageLabel(turn.stage_after))}</span>
             ${markPills}
+            ${totalBadgeHtml}
           </div>
         </div>
       `);
@@ -1225,6 +1381,10 @@
     const finInlineBtn = document.getElementById("finish-session-inline-btn");
     if (finInlineBtn) finInlineBtn.addEventListener("click", handleEndSession);
 
+    els.threadInner.querySelectorAll('[data-action="report-question"]').forEach((btn) => {
+      btn.addEventListener("click", handleReportQuestion);
+    });
+
     els.threadInner.querySelectorAll(".zoomable-img").forEach((img) => {
       img.addEventListener("click", () => {
         els.lightboxImg.src = img.src;
@@ -1269,6 +1429,17 @@
     return data;
   }
 
+  async function handleOnboardingNextOrSubmit() {
+    if (state.sending) return;
+    const total = state.topics.length;
+    if (state.onboardingStepIdx < total - 1) {
+      state.onboardingStepIdx += 1;
+      renderOnboardingOverlay();
+      return;
+    }
+    await handleOnboardingSubmit();
+  }
+
   async function handleOnboardingSubmit() {
     if (state.sending) return;
     state.sending = true;
@@ -1279,6 +1450,7 @@
       btn.disabled = true;
       btn.textContent = "Saving ratings & picking your first question...";
     }
+    if (els.onboardingBackBtn) els.onboardingBackBtn.disabled = true;
     try {
       const res = await invokeTutorFunction({
         action: "submit_onboarding",
@@ -1299,6 +1471,7 @@
         btn.disabled = false;
         btn.textContent = origText || "Save Ratings & Start First Question →";
       }
+      if (els.onboardingBackBtn) els.onboardingBackBtn.disabled = false;
       syncComposerLockState();
     }
   }
@@ -1347,6 +1520,31 @@
       if (res?.profile) {
         state.profile = { ...state.profile, ...res.profile };
       }
+      await loadSessions();
+      await selectSession(state.activeSessionId);
+    } catch (err) {
+      stopPending();
+      renderThread();
+      showBanner("info", err.message);
+    } finally {
+      state.sending = false;
+      syncComposerLockState();
+    }
+  }
+
+  async function handleReportQuestion() {
+    if (state.sending || !state.activeSessionId || isCooldownActive()) return;
+    state.sending = true;
+    syncComposerLockState();
+    startPending("report");
+    try {
+      await invokeTutorFunction({
+        action: "report_question",
+        session_id: state.activeSessionId,
+        note: "[Flagged: Not part of our curriculum]",
+      });
+      stopPending();
+      showBanner(null, "");
       await loadSessions();
       await selectSession(state.activeSessionId);
     } catch (err) {
@@ -1409,17 +1607,23 @@
 
   async function handleSendTurn(event) {
     event.preventDefault();
-    const text = els.composerInput.value.trim();
+    const text = composeFullSubmissionText().trim();
     if (!text || text.length > CFG.MAX_MESSAGE_LENGTH || state.sending || !state.activeSessionId) {
       return;
     }
 
-    if (!els.mathDrawer.classList.contains("hidden")) {
-      setMathDrawerOpen(false);
-    }
+    const prevLines = state.composerLines.slice();
+    const prevInput = els.composerInput.value;
+    const prevMath = els.mathField ? els.mathField.value : "";
 
     state.sending = true;
+    state.composerLines = [];
     els.composerInput.value = "";
+    if (els.mathField) els.mathField.value = "";
+    renderComposerLines();
+    if (state.mathMode) {
+      setMathMode(false, { commitActive: false });
+    }
     updateComposerMetrics();
     startPending("send", text);
 
@@ -1440,8 +1644,11 @@
       await selectSession(state.activeSessionId);
     } catch (err) {
       stopPending();
-      // Restore student text if the request failed so they never lose their working
-      els.composerInput.value = text;
+      // Restore student working if the request failed so they never lose anything
+      state.composerLines = prevLines;
+      els.composerInput.value = prevInput;
+      if (els.mathField) els.mathField.value = prevMath;
+      renderComposerLines();
       updateComposerMetrics();
       renderThread();
       showBanner("info", err.message);
@@ -1454,25 +1661,28 @@
   /* ---------- Composer, MathLive, & Smart KaTeX Preview ---------- */
 
   function updateComposerMetrics() {
-    const val = els.composerInput.value;
-    const len = val.length;
+    const composed = composeFullSubmissionText();
+    const len = composed.length;
     els.charCount.textContent = `${len} / ${CFG.MAX_MESSAGE_LENGTH}`;
     els.charCount.classList.toggle("near-limit", len > CFG.MAX_MESSAGE_LENGTH * 0.85);
 
-    // Auto-grow textarea
-    els.composerInput.style.height = "auto";
-    els.composerInput.style.height = `${Math.min(200, Math.max(48, els.composerInput.scrollHeight))}px`;
+    if (!state.mathMode) {
+      const val = els.composerInput.value;
+      els.composerInput.style.height = "auto";
+      els.composerInput.style.height = `${Math.min(200, Math.max(48, els.composerInput.scrollHeight))}px`;
 
-    // Live KaTeX preview for both explicit LaTeX AND smart plain-text shortcuts (like x^1/2 -> \sqrt{x})
-    const autoFormatted = autoFormatStudentMath(val);
-    const hasMath =
-      val.trim().length > 0 &&
-      (autoFormatted !== val || val.includes("$") || val.includes("\\(") || val.includes("\\["));
+      // Live KaTeX preview for plain-text math shortcuts (no raw LaTeX ever shown)
+      const autoFormatted = autoFormatStudentMath(val);
+      const hasMath = val.trim().length > 0 && autoFormatted !== val;
 
-    if (hasMath) {
-      els.katexPreview.classList.remove("hidden");
-      els.katexPreviewBody.innerHTML = formatPlainToHtml(autoFormatted);
-      renderMath(els.katexPreviewBody);
+      if (hasMath) {
+        els.katexPreview.classList.remove("hidden");
+        els.katexPreviewBody.innerHTML = formatPlainToHtml(autoFormatted);
+        renderMath(els.katexPreviewBody);
+      } else {
+        els.katexPreview.classList.add("hidden");
+        els.katexPreviewBody.innerHTML = "";
+      }
     } else {
       els.katexPreview.classList.add("hidden");
       els.katexPreviewBody.innerHTML = "";
@@ -1788,6 +1998,10 @@
     state.stemsById = {};
     state.partsByStemId = {};
     state.signedMarkSchemes = {};
+    state.onboardingStepIdx = 0;
+    state.composerLines = [];
+    if (state.mathMode) setMathMode(false, { commitActive: false });
+    renderComposerLines();
     stopPending();
     stopComposerSnow();
     if (state.cooldownTimer) clearInterval(state.cooldownTimer);
@@ -1814,7 +2028,14 @@
   els.endSessionBtn.addEventListener("click", handleEndSession);
   els.composerForm.addEventListener("submit", handleSendTurn);
   if (els.submitOnboardingBtn) {
-    els.submitOnboardingBtn.addEventListener("click", handleOnboardingSubmit);
+    els.submitOnboardingBtn.addEventListener("click", handleOnboardingNextOrSubmit);
+  }
+  if (els.onboardingBackBtn) {
+    els.onboardingBackBtn.addEventListener("click", () => {
+      if (state.sending || state.onboardingStepIdx <= 0) return;
+      state.onboardingStepIdx -= 1;
+      renderOnboardingOverlay();
+    });
   }
 
   els.toggleSidebarBtn.addEventListener("click", () => {
@@ -1829,6 +2050,7 @@
 
   async function handlePaperChange(nextPaper) {
     state.activePaper = nextPaper === "P3" ? "P3" : "P1";
+    state.onboardingStepIdx = 0;
     els.paperSelect.value = state.activePaper;
     if (els.onboardingPaperSelect) els.onboardingPaperSelect.value = state.activePaper;
     await loadTopics();
@@ -1856,43 +2078,57 @@
     }
   });
 
-  els.mathToggleBtn.addEventListener("click", () => {
-    const currentlyOpen = !els.mathDrawer.classList.contains("hidden");
-    setMathDrawerOpen(!currentlyOpen);
-  });
-
-  if (els.mathCloseBtn) {
-    els.mathCloseBtn.addEventListener("click", () => {
-      setMathDrawerOpen(false);
+  if (els.mathField) {
+    els.mathField.addEventListener("input", updateComposerMetrics);
+    els.mathField.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.shiftKey) {
+        e.preventDefault();
+        commitActiveMathLine();
+        els.mathField.focus();
+      } else if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (!els.sendBtn.disabled) {
+          els.composerForm.requestSubmit();
+        }
+      }
     });
   }
 
+  els.mathToggleBtn.addEventListener("click", () => {
+    setMathMode(!state.mathMode, { commitActive: true });
+  });
+
   if (els.partTemplateBtn) {
-    els.partTemplateBtn.addEventListener("click", insertPartTemplate);
+    els.partTemplateBtn.addEventListener("click", () => {
+      if (state.mathMode) setMathMode(false, { commitActive: true });
+      insertPartTemplate();
+    });
   }
 
-  els.mathDrawer.querySelectorAll(".math-chip").forEach((chip) => {
+  els.mathToolbar.querySelectorAll(".math-chip").forEach((chip) => {
     chip.addEventListener("click", () => {
       const latex = chip.getAttribute("data-latex");
       if (latex && els.mathField && typeof els.mathField.executeCommand === "function") {
         els.mathField.executeCommand(["insert", latex]);
         els.mathField.focus();
+        updateComposerMetrics();
       }
     });
   });
+
+  if (els.mathAddLineBtn) {
+    els.mathAddLineBtn.addEventListener("click", () => {
+      commitActiveMathLine();
+      if (els.mathField) els.mathField.focus();
+    });
+  }
 
   els.mathClearBtn.addEventListener("click", () => {
     if (els.mathField) {
       els.mathField.value = "";
       els.mathField.focus();
+      updateComposerMetrics();
     }
-  });
-
-  els.mathInsertBtn.addEventListener("click", () => {
-    const latex = (els.mathField?.value || "").trim();
-    if (!latex) return;
-    insertIntoTextarea(`$${latex}$`);
-    els.mathField.value = "";
   });
 
   els.lightbox.addEventListener("click", () => {
@@ -1905,8 +2141,8 @@
       if (!els.lightbox.classList.contains("hidden")) {
         els.lightbox.classList.add("hidden");
         els.lightboxImg.src = "";
-      } else if (!els.mathDrawer.classList.contains("hidden")) {
-        setMathDrawerOpen(false);
+      } else if (state.mathMode) {
+        setMathMode(false, { commitActive: true });
       }
     }
   });

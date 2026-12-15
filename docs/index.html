@@ -199,21 +199,12 @@
           </svg>
 
           <form id="composer-form" class="composer-box">
-            <!-- Collapsible MathLive Keyboard Drawer -->
-            <div id="math-drawer" class="math-drawer hidden" aria-label="Visual math editor">
-              <div class="math-drawer-header">
-                <span class="math-drawer-title">Visual Math Editor</span>
-                <button
-                  id="math-close-btn"
-                  class="icon-btn math-close-btn"
-                  type="button"
-                  aria-label="Close math editor"
-                  title="Close math editor (Esc)"
-                >
-                  ✕
-                </button>
-              </div>
-              <div class="math-shortcuts" aria-label="Quick math templates">
+            <!-- Committed visual working lines (rendered KaTeX/text, zero raw LaTeX) -->
+            <div id="composer-lines" class="composer-lines hidden" aria-label="Working lines"></div>
+
+            <!-- Integrated Math Toolbar (toggled cleanly by ∑ Math inside the same box) -->
+            <div id="math-toolbar" class="math-toolbar hidden" aria-label="Quick math symbols">
+              <div class="math-shortcuts">
                 <button class="math-chip" type="button" data-latex="\frac{#@}{#?}">a/b</button>
                 <button class="math-chip" type="button" data-latex="^{#?}">xⁿ</button>
                 <button class="math-chip" type="button" data-latex="\sqrt{#@}">√x</button>
@@ -227,18 +218,17 @@
                 <button class="math-chip" type="button" data-latex="\ln\left(#@\right)">ln</button>
                 <button class="math-chip" type="button" data-latex="\mathrm{e}^{#?}">eˣ</button>
               </div>
-              <math-field id="math-field" virtual-keyboard-mode="manual"></math-field>
-              <div class="math-drawer-actions">
-                <span class="math-drawer-hint">Build an expression visually, then insert it — or click ∑ Math / ✕ to close.</span>
-                <div style="display:flex;gap:6px;">
-                  <button id="math-clear-btn" class="btn-ghost" type="button">Clear</button>
-                  <button id="math-insert-btn" class="btn-tool active" type="button">Insert math</button>
-                </div>
+              <div class="math-toolbar-right">
+                <button id="math-add-line-btn" class="btn-tool" type="button" title="Save this math line and start another line (Shift+Enter)">+ Next line</button>
+                <button id="math-clear-btn" class="btn-ghost" type="button">Clear</button>
               </div>
             </div>
 
+            <!-- Unified Visual Math Field (replaces textarea seamlessly when ∑ Math is active) -->
+            <math-field id="math-field" class="unified-math-field hidden" virtual-keyboard-mode="manual" placeholder="Type or click math buttons above..."></math-field>
+
+            <!-- Live rendered math preview for plain-text shortcuts (no raw LaTeX ever shown) -->
             <div id="katex-preview" class="katex-preview hidden">
-              <div class="katex-preview-label">Live Math Preview</div>
               <div id="katex-preview-body"></div>
             </div>
 
@@ -307,15 +297,20 @@
         </div>
       </div>
 
-      <div id="onboarding-topic-list" class="onboarding-topic-list"></div>
+      <div class="onboarding-progress-track" aria-hidden="true">
+        <div id="onboarding-progress-bar" class="onboarding-progress-bar" style="width: 11%"></div>
+      </div>
+
+      <div id="onboarding-topic-list" class="onboarding-topic-stage"></div>
 
       <div class="onboarding-modal-footer">
         <div class="onboarding-footer-hint">
+          <button id="onboarding-back-btn" class="btn-ghost hidden" type="button">← Back</button>
           <span class="pill accent">0 = know nothing</span>
           <span class="pill good">10 = know everything</span>
         </div>
         <button id="submit-onboarding-btn" class="btn-primary onboarding-submit-btn" type="button">
-          Save Ratings &amp; Start First Question →
+          Save Rating &amp; Next 1/9 →
         </button>
       </div>
     </div>
