@@ -118,9 +118,16 @@
         <div class="toolbar-row">
           <div>
             <strong>Quarantined / Flagged Questions</strong>
-            <div class="faint">Questions flagged as out-of-curriculum or diagram questions are automatically pulled out of the pool (active = false) until you review them here.</div>
+            <div class="faint">Flagged questions are auto-quarantined (active = false) until you review them. Click Re-enable or Keep Out to clear them from Needs Review.</div>
           </div>
+          <select id="qflags-filter" class="input" style="padding:5px 8px;font-size:12.5px;">
+            <option value="OPEN">Needs Review (Open)</option>
+            <option value="DEACTIVATED">Kept Out (Deactivated)</option>
+            <option value="DISMISSED">Re-enabled (Dismissed)</option>
+            <option value="ALL">All Flagged Questions</option>
+          </select>
         </div>
+        <div id="qflags-feedback" class="faint" style="margin-bottom:10px;"></div>
         <div style="overflow-x:auto;">
           <table>
             <thead>

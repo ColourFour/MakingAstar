@@ -47,6 +47,8 @@
     kpiBank: document.getElementById("kpi-bank"),
 
     flagsTbody: document.getElementById("flags-tbody"),
+    qflagsFilter: document.getElementById("qflags-filter"),
+    qflagsFeedback: document.getElementById("qflags-feedback"),
     qflagsTbody: document.getElementById("qflags-tbody"),
     selfmarksFilter: document.getElementById("selfmarks-filter"),
     selfmarksFlagBanner: document.getElementById("selfmarks-flag-banner"),
@@ -262,13 +264,25 @@
   function renderQuestionFlags() {
     if (!els.qflagsTbody) return;
     const profileById = new Map(state.profiles.map((p) => [p.id, p]));
+    const filter = els.qflagsFilter ? els.qflagsFilter.value : "OPEN";
 
-    if (!state.questionFlags.length) {
-      els.qflagsTbody.innerHTML = `<tr><td colspan="7" class="muted">No flagged questions recorded.</td></tr>`;
+    const filtered = state.questionFlags.filter((f) => {
+      if (filter === "OPEN") return f.status === "open";
+      if (filter === "DEACTIVATED") return f.status === "deactivated";
+      if (filter === "DISMISSED") return f.status === "dismissed";
+      return true;
+    });
+
+    if (!filtered.length) {
+      const emptyMsg =
+        filter === "OPEN"
+          ? "All caught up — no open flagged questions waiting for review."
+          : "No flagged questions match this filter.";
+      els.qflagsTbody.innerHTML = `<tr><td colspan="7" class="muted">${emptyMsg}</td></tr>`;
       return;
     }
 
-    els.qflagsTbody.innerHTML = state.questionFlags
+    els.qflagsTbody.innerHTML = filtered
       .map((f) => {
         const prof = profileById.get(f.user_id);
         const stem = state.allStemsById.get(f.stem_id);
@@ -279,9 +293,15 @@
         const refCell = stem?.question_image_url
           ? `<a href="${esc(stem.question_image_url)}" target="_blank" rel="noopener" class="mono">${esc(refText)} ↗</a>`
           : `<span class="mono">${esc(refText)}</span>`;
-        const poolBadge = stem?.active
+        const isKeptOut = !stem?.active && f.status === "deactivated";
+        const isReenabled = Boolean(stem?.active) && f.status === "dismissed";
+        const poolBadge = isReenabled
+          ? `<span class="pill good">Re-enabled in pool</span>`
+          : isKeptOut
+          ? `<span class="pill danger">Kept Out (Confirmed)</span>`
+          : stem?.active
           ? `<span class="pill good">Active in pool</span>`
-          : `<span class="pill danger">Quarantined (${esc(f.status)})</span>`;
+          : `<span class="pill warn">Needs Review (Quarantined)</span>`;
         return `
           <tr>
             <td class="mono">${esc(formatDateTime(f.created_at))}</td>
@@ -291,8 +311,8 @@
             <td>${esc(f.student_note || "—")}</td>
             <td>${poolBadge}</td>
             <td style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn sm good" data-reenable-stem="${esc(f.stem_id)}" type="button">Re-enable in Pool</button>
-              <button class="btn sm" data-deactivate-stem="${esc(f.stem_id)}" type="button">Keep Out</button>
+              <button class="btn sm good" data-reenable-stem="${esc(f.stem_id)}" type="button" ${isReenabled ? "disabled" : ""}>Re-enable in Pool</button>
+              <button class="btn sm" data-deactivate-stem="${esc(f.stem_id)}" type="button" ${isKeptOut ? "disabled" : ""}>${isKeptOut ? "Kept Out ✓" : "Keep Out"}</button>
             </td>
           </tr>
         `;
@@ -300,10 +320,10 @@
       .join("");
 
     els.qflagsTbody.querySelectorAll("[data-reenable-stem]").forEach((btn) => {
-      btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-reenable-stem"), true));
+      btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-reenable-stem"), true, btn));
     });
     els.qflagsTbody.querySelectorAll("[data-deactivate-stem]").forEach((btn) => {
-      btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-deactivate-stem"), false));
+      btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-deactivate-stem"), false, btn));
     });
   }
 
@@ -463,19 +483,29 @@
     renderMath(els.tutorTbody);
   }
 
-  async function reviewFlaggedStem(stemId, reactivate) {
+  async function reviewFlaggedStem(stemId, reactivate, triggerBtn = null) {
     if (!stemId) return;
+    const stemRef = state.allStemsById.get(stemId)?.source_ref || stemId;
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "Saving...";
+    }
     const [stemRes, flagRes] = await Promise.all([
       sb.from("question_stems").update({ active: Boolean(reactivate) }).eq("id", stemId),
       sb
         .from("question_flags")
         .update({ status: reactivate ? "dismissed" : "deactivated" })
-        .eq("stem_id", stemId)
-        .eq("status", "open"),
+        .eq("stem_id", stemId),
     ]);
     if (stemRes.error || flagRes.error) {
-      showNotice(`Failed to update stem ${stemId}: ${(stemRes.error || flagRes.error).message}`);
+      showNotice(`Failed to update stem ${stemRef}: ${(stemRes.error || flagRes.error).message}`);
+      await loadAllData();
       return;
+    }
+    if (els.qflagsFeedback) {
+      els.qflagsFeedback.textContent = reactivate
+        ? `✓ Re-enabled ${stemRef} in the active question pool.`
+        : `✓ Confirmed ${stemRef} kept out of the question pool (deactivated).`;
     }
     await loadAllData();
   }
@@ -844,6 +874,9 @@
     els.clearAllCooldownsBtn.addEventListener("click", clearAllActiveCooldowns);
   }
 
+  if (els.qflagsFilter) {
+    els.qflagsFilter.addEventListener("change", renderQuestionFlags);
+  }
   if (els.selfmarksFilter) {
     els.selfmarksFilter.addEventListener("change", renderMarkAdjustments);
   }
