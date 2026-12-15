@@ -292,6 +292,7 @@
     mathField: document.getElementById("math-field"),
     mathAddLineBtn: document.getElementById("math-add-line-btn"),
     mathClearBtn: document.getElementById("math-clear-btn"),
+    mathExitBtn: document.getElementById("math-exit-btn"),
     katexPreview: document.getElementById("katex-preview"),
     katexPreviewBody: document.getElementById("katex-preview-body"),
 
@@ -658,6 +659,23 @@
 
   /* ---------- Unified Visual Math Composer (Zero Raw LaTeX Shown) ---------- */
 
+  function cleanMathFieldValue(raw) {
+    const val = String(raw ?? "").trim();
+    if (!val) return "";
+    // Ignore untouched MathLive template placeholders (e.g., clicking d/dx or ∫ and exiting without typing)
+    const stripped = val
+      .replace(/\\placeholder\{\}/g, "")
+      .replace(/\\left\s*\(\s*\\right\)/g, "")
+      .replace(/\\frac\{\\mathrm\{d\}\}\{\\mathrm\{d\}x\}/g, "")
+      .replace(/\\frac\{\}\{\}/g, "")
+      .replace(/\\sqrt\{\}/g, "")
+      .replace(/\\ln/g, "")
+      .replace(/\\int_\{\}\^\{\}/g, "")
+      .replace(/\\,|\s|\\mathrm\{d\}x|\^\{\}/g, "");
+    if (!stripped) return "";
+    return val.replace(/\\placeholder\{\}/g, "").trim();
+  }
+
   function composeFullSubmissionText() {
     const out = [];
     for (const line of state.composerLines) {
@@ -668,7 +686,7 @@
       }
     }
     if (state.mathMode) {
-      const liveMath = (els.mathField?.value || "").trim();
+      const liveMath = cleanMathFieldValue(els.mathField?.value || "");
       if (liveMath) out.push(`$${liveMath}$`);
     } else {
       const liveText = els.composerInput.value.trim();
@@ -734,10 +752,13 @@
   }
 
   function commitActiveMathLine() {
-    const latex = (els.mathField?.value || "").trim();
-    if (!latex) return false;
+    const latex = cleanMathFieldValue(els.mathField?.value || "");
+    if (els.mathField) els.mathField.value = "";
+    if (!latex) {
+      updateComposerMetrics();
+      return false;
+    }
     state.composerLines.push({ kind: "math", value: latex });
-    els.mathField.value = "";
     renderComposerLines();
     updateComposerMetrics();
     return true;
@@ -770,6 +791,7 @@
     }
 
     els.mathToggleBtn.classList.toggle("active", state.mathMode);
+    els.mathToggleBtn.textContent = state.mathMode ? "← Text" : "∑ Math";
     els.mathToggleBtn.setAttribute("aria-expanded", String(state.mathMode));
     els.mathToggleBtn.setAttribute("aria-pressed", String(state.mathMode));
 
@@ -1163,7 +1185,7 @@
 
     const flagBtnHtml =
       isCurrentStem && session.stage !== "completed" && session.stage !== "summary"
-        ? `<button class="btn-flag-q" type="button" data-action="report-question" title="Flag this question as not part of our curriculum and move to the next question">⚑ Not in syllabus</button>`
+        ? `<button class="btn-flag-q" type="button" data-action="report-question" data-reason="diagram_question" title="Flag this question as needing a diagram or sketch and move to the next question">⚑ Diagram</button><button class="btn-flag-q" type="button" data-action="report-question" data-reason="not_in_curriculum" title="Flag this question as not part of our curriculum and move to the next question">⚑ Not in syllabus</button>`
         : "";
 
     return `
@@ -1331,17 +1353,16 @@
       }
       blocks.push(renderThinkingCardHtml(state.pendingRequest));
     } else {
-      // Offer immediate Mark Scheme & Explanation after any missed attempt on the active question
+      // Always offer Show Mark Scheme & Explanation on active questions (even after low-effort responses or before a full attempt)
       const canRevealMarkScheme =
         session.stage !== "summary" &&
         session.stage !== "completed" &&
-        Number(session.attempts_on_part ?? 0) >= 1 &&
-        !isCooldownActive();
+        !state.profile?.is_locked;
 
       if (canRevealMarkScheme) {
         blocks.push(`
           <div class="reveal-bar">
-            <span class="reveal-bar-text">Want to check the official method right away and move on?</span>
+            <span class="reveal-bar-text">Stuck or want to check the official method and move on?</span>
             <button id="reveal-solution-btn" class="btn-reveal" type="button">
               Show Mark Scheme &amp; Explanation
             </button>
@@ -1382,7 +1403,10 @@
     if (finInlineBtn) finInlineBtn.addEventListener("click", handleEndSession);
 
     els.threadInner.querySelectorAll('[data-action="report-question"]').forEach((btn) => {
-      btn.addEventListener("click", handleReportQuestion);
+      btn.addEventListener("click", () => {
+        const reason = btn.getAttribute("data-reason") || "not_in_curriculum";
+        handleReportQuestion(reason);
+      });
     });
 
     els.threadInner.querySelectorAll(".zoomable-img").forEach((img) => {
@@ -1583,7 +1607,7 @@
   }
 
   async function handleRevealSolution() {
-    if (state.sending || !state.activeSessionId || isCooldownActive()) return;
+    if (state.sending || !state.activeSessionId || state.profile?.is_locked) return;
     state.sending = true;
     syncComposerLockState();
     startPending("reveal");
@@ -1608,8 +1632,13 @@
     }
   }
 
-  async function handleReportQuestion() {
-    if (state.sending || !state.activeSessionId || isCooldownActive()) return;
+  async function handleReportQuestion(reason = "not_in_curriculum") {
+    if (state.sending || !state.activeSessionId || state.profile?.is_locked) return;
+    const flagReason = reason === "diagram_question" ? "diagram_question" : "not_in_curriculum";
+    const note =
+      flagReason === "diagram_question"
+        ? "[Flagged: Requires diagram / sketch]"
+        : "[Flagged: Not part of our curriculum]";
     state.sending = true;
     syncComposerLockState();
     startPending("report");
@@ -1617,7 +1646,8 @@
       const res = await invokeTutorFunction({
         action: "report_question",
         session_id: state.activeSessionId,
-        note: "[Flagged: Not part of our curriculum]",
+        reason: flagReason,
+        note,
       });
       stopPending();
       showBanner(null, "");
@@ -1636,7 +1666,7 @@
   }
 
   async function handleNextQuestion() {
-    if (state.sending || !state.activeSessionId || isCooldownActive()) return;
+    if (state.sending || !state.activeSessionId || state.profile?.is_locked) return;
     state.sending = true;
     syncComposerLockState();
     startPending("next");
@@ -2148,6 +2178,11 @@
 
   els.composerInput.addEventListener("input", updateComposerMetrics);
   els.composerInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      els.composerInput.blur();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!els.sendBtn.disabled) {
@@ -2158,17 +2193,34 @@
 
   if (els.mathField) {
     els.mathField.addEventListener("input", updateComposerMetrics);
-    els.mathField.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && e.shiftKey) {
-        e.preventDefault();
-        commitActiveMathLine();
-        els.mathField.focus();
-      } else if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        if (!els.sendBtn.disabled) {
-          els.composerForm.requestSubmit();
+    // Capture-phase keydown so MathLive cannot swallow Escape
+    els.mathField.addEventListener(
+      "keydown",
+      (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          setMathMode(false, { commitActive: true });
+          return;
         }
-      }
+        if (e.key === "Enter" && e.shiftKey) {
+          e.preventDefault();
+          commitActiveMathLine();
+          els.mathField.focus();
+        } else if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          if (!els.sendBtn.disabled) {
+            els.composerForm.requestSubmit();
+          }
+        }
+      },
+      true
+    );
+  }
+
+  if (els.mathExitBtn) {
+    els.mathExitBtn.addEventListener("click", () => {
+      setMathMode(false, { commitActive: true });
     });
   }
 

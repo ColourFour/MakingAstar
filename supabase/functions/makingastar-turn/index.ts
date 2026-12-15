@@ -6,6 +6,7 @@ import {
   computeTransition,
   detectObviousMisuse,
   effectiveStrikeCount,
+  isDiagramReport,
   isHintRequestWithoutAttempt,
   isOutOfCurriculumReport,
   MAX_MESSAGE_LENGTH,
@@ -446,10 +447,13 @@ async function flagAndAdvanceToNextQuestion(params: {
   userId: string;
   session: SessionRow;
   rawNote: string;
+  reason?: "not_in_curriculum" | "diagram_question";
   activeMode: "deepseek" | "mock";
   profile: ProfileRow;
 }): Promise<Response> {
   const { service, userId, session, rawNote, activeMode, profile } = params;
+  const flagReason: "not_in_curriculum" | "diagram_question" =
+    params.reason === "diagram_question" ? "diagram_question" : "not_in_curriculum";
   const flaggedStemId = session.current_stem_id;
   if (!flaggedStemId) {
     return jsonResponse({ error: "No active question to flag." }, 400);
@@ -487,7 +491,7 @@ async function flagAndAdvanceToNextQuestion(params: {
         stem_id: flaggedStemId,
         user_id: userId,
         session_id: session.id,
-        reason: "not_in_curriculum",
+        reason: flagReason,
         student_note: rawNote.slice(0, 500),
         status: "open",
       })
@@ -530,8 +534,9 @@ async function flagAndAdvanceToNextQuestion(params: {
   const nextTopicName =
     topicsList.find((t) => t.id === nextFirstPart.topic_id)?.name ?? `${session.paper} Practice`;
 
-  const flagAckReply =
-    `Thanks for letting us know — I've flagged **${oldSourceRef}** for your teacher to review and moved you to a fresh question (no penalty).`;
+  const flagAckReply = flagReason === "diagram_question"
+    ? `Thanks for letting us know — I've flagged **${oldSourceRef}** as a diagram question for your teacher and moved you to a fresh question (no penalty).`
+    : `Thanks for letting us know — I've flagged **${oldSourceRef}** for your teacher to review and moved you to a fresh question (no penalty).`;
   const nextOpeningReply = buildPngOnlyOpeningReply({
     topicName: nextTopicName,
     parts: nextStemParts,
@@ -550,7 +555,7 @@ async function flagAndAdvanceToNextQuestion(params: {
         hint_level: 0,
         attempts_on_part: 0,
         prior_part_context: [],
-        state_summary: `Paper ${session.paper}, Stem ${nextStem.source_ref} (after flagging ${oldSourceRef} as not in curriculum).`,
+        state_summary: `Paper ${session.paper}, Stem ${nextStem.source_ref} (after flagging ${oldSourceRef} as ${flagReason}).`,
       })
       .eq("id", session.id)
       .select("*")
@@ -574,7 +579,7 @@ async function flagAndAdvanceToNextQuestion(params: {
           marks_breakdown: [],
           hint_level_given: 0,
           is_flagged: true,
-          flag_reason: "not_in_curriculum",
+          flag_reason: flagReason,
         },
         {
           session_id: session.id,
@@ -793,13 +798,20 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // Active cooldown check
+    // Active cooldown check — enforce on chat turns, while still letting students view mark scheme, skip/flag, or sign unlocked images
+    const cooldownExemptActions = new Set([
+      "reveal_solution",
+      "next_question",
+      "report_question",
+      "sign_mark_schemes",
+      "end_session",
+    ]);
     const cooldownUntilMs = typedProfile.cooldown_until ? Date.parse(typedProfile.cooldown_until) : 0;
-    if (cooldownUntilMs > nowMs) {
+    if (cooldownUntilMs > nowMs && !cooldownExemptActions.has(action)) {
       const remainingSeconds = Math.ceil((cooldownUntilMs - nowMs) / 1000);
       return jsonResponse(
         {
-          error: `Cooldown active. Try again in ${remainingSeconds} seconds.`,
+          error: `Cooldown active. Try again in ${remainingSeconds} seconds (you can still view the mark scheme or skip to the next question).`,
           code: "COOLDOWN_ACTIVE",
           remaining_seconds: remainingSeconds,
           cooldown_until: typedProfile.cooldown_until,
@@ -993,13 +1005,25 @@ Deno.serve(async (req: Request) => {
 
       const nextTurnIndex = (lastTurnRes.data?.turn_index ?? 0) + 1;
 
-      // 0. Check for out-of-curriculum report BEFORE misuse checks (zero strike, zero mastery penalty)
+      // 0. Check for out-of-curriculum or diagram report BEFORE misuse checks (zero strike, zero mastery penalty)
       if (isOutOfCurriculumReport(rawMessage)) {
         return await flagAndAdvanceToNextQuestion({
           service,
           userId,
           session,
           rawNote: rawMessage,
+          reason: "not_in_curriculum",
+          activeMode,
+          profile: typedProfile,
+        });
+      }
+      if (isDiagramReport(rawMessage)) {
+        return await flagAndAdvanceToNextQuestion({
+          service,
+          userId,
+          session,
+          rawNote: rawMessage,
+          reason: "diagram_question",
           activeMode,
           profile: typedProfile,
         });
@@ -1240,6 +1264,7 @@ Deno.serve(async (req: Request) => {
           !isMisuseVerdict(graded.verdict) &&
           graded.verdict !== "correct" &&
           graded.verdict !== "out_of_curriculum" &&
+          graded.verdict !== "diagram_question" &&
           !computeTransition({
             currentStage: session.stage,
             currentHintLevel: session.hint_level,
@@ -1261,13 +1286,14 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // Handle LLM-detected out-of-curriculum report cleanly with zero penalty and immediate skip
-      if (graded.verdict === "out_of_curriculum") {
+      // Handle LLM-detected out-of-curriculum or diagram report cleanly with zero penalty and immediate skip
+      if (graded.verdict === "out_of_curriculum" || graded.verdict === "diagram_question") {
         return await flagAndAdvanceToNextQuestion({
           service,
           userId,
           session,
           rawNote: rawMessage,
+          reason: graded.verdict === "diagram_question" ? "diagram_question" : "not_in_curriculum",
           activeMode,
           profile: typedProfile,
         });
@@ -1530,12 +1556,6 @@ Deno.serve(async (req: Request) => {
       if (!session.current_stem_id || !session.current_part_id) {
         return jsonResponse({ error: "Session has no active question" }, 400);
       }
-      if ((session.attempts_on_part ?? 0) < 1) {
-        return jsonResponse(
-          { error: "Submit a first attempt before viewing the mark scheme and explanation." },
-          400,
-        );
-      }
 
       const [stemRes, partsRes, lastTurnRes, lastStudentTurnRes] = await Promise.all([
         service.from("question_stems").select("*").eq("id", session.current_stem_id).single(),
@@ -1771,13 +1791,18 @@ Deno.serve(async (req: Request) => {
     }
 
     // ------------------------------------------------------------------------
-    // Action 3d: report_question (Student flags question as not in curriculum & skips cleanly)
+    // Action 3d: report_question (Student flags question as not in curriculum or diagram & skips cleanly)
     // ------------------------------------------------------------------------
     if (action === "report_question") {
       const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      const flagReason: "not_in_curriculum" | "diagram_question" =
+        body.reason === "diagram_question" ? "diagram_question" : "not_in_curriculum";
+      const defaultNote = flagReason === "diagram_question"
+        ? "[Flagged: Requires diagram / sketch]"
+        : "[Flagged: Not part of our curriculum]";
       const note = typeof body.note === "string" && body.note.trim()
         ? body.note.trim()
-        : "[Flagged: Not part of our curriculum]";
+        : defaultNote;
       if (!sessionId) {
         return jsonResponse({ error: "session_id is required" }, 400);
       }
@@ -1802,6 +1827,7 @@ Deno.serve(async (req: Request) => {
         userId,
         session,
         rawNote: note,
+        reason: flagReason,
         activeMode,
         profile: typedProfile,
       });

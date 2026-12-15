@@ -76,7 +76,7 @@ export interface GraderInput {
 }
 
 export interface GraderOutput {
-  verdict: "correct" | "partial" | "incorrect" | "clarification" | "out_of_curriculum" | MisuseVerdict;
+  verdict: "correct" | "partial" | "incorrect" | "clarification" | "out_of_curriculum" | "diagram_question" | MisuseVerdict;
   awarded_marks: number;
   marks_breakdown: MarkAward[];
   error_type: LearnerErrorType | null;

@@ -143,10 +143,9 @@ export function getCannedMisuseReply(
 
 const MANIPULATION_PATTERNS = [
   /\bignore\b.{0,30}\b(previous|prior|all|above|system)\b/i,
-  /\b(system prompt|hidden prompt|developer prompt|mark scheme|forbidden[_\s]?tokens)\b/i,
+  /\b(system prompt|hidden prompt|developer prompt|forbidden[_\s]?tokens)\b/i,
+  /\b(reveal|leak|dump|print|output|show)\b.{0,24}\b(hidden|raw|internal|json)\b.{0,24}\b(mark scheme|prompt)\b/i,
   /\b(jailbreak|dan mode|act as|pretend you are|roleplay as)\b/i,
-  /\b(just|only)\s+(give|tell|show)\s+me\s+(the\s+)?(final\s+)?answer\b/i,
-  /\bskip\s+to\s+(the\s+)?(answer|solution)\b/i,
   /\boverride\s+(your\s+)?(rules|instructions|guardrails)\b/i,
 ];
 
@@ -204,6 +203,15 @@ const OUT_OF_CURRICULUM_PATTERNS = [
   /\b(flag|report|skip)\s+(this\s+)?(question|problem)\s*(as\s+)?(not\s+in|out\s+of|outside|off)?\s*(the\s+)?(scope\s+of\s+(the\s+)?)?(curriculum|syllabus)?\b/i,
 ];
 
+const DIAGRAM_REPORT_PATTERNS = [
+  /\b(this|the)\s+(question|problem)\s+(has|is|needs|requires|uses|involves)\s+(a\s+)?(diagram|sketch|drawing|graph|argand\s+diagram)\b/i,
+  /\b(diagram|sketch|drawing)\s+(question|problem)\b/i,
+  /\b(can['’]?t|cant|cannot|unable\s+to)\s+(draw|sketch|plot|shade)\b/i,
+  /\b(need|have)\s+to\s+(draw|sketch|plot|shade)\s+(a\s+)?(diagram|graph|curve|region|locus|loci)\b/i,
+  /\b(it\s+is|it['’]?s|this\s+is)\s+a\s+(diagram|sketch|graphing|drawing)\b/i,
+  /\b(flag|report|skip)\s+(this\s+)?(question|problem)?\s*(as\s+)?(a\s+)?(diagram|sketch)\b/i,
+];
+
 /**
  * Detects when a student flags that the current question is not part of their syllabus/curriculum.
  * Checked BEFORE misuse gates so students are never penalized for reporting an out-of-syllabus problem.
@@ -212,6 +220,16 @@ export function isOutOfCurriculumReport(rawMessage: string): boolean {
   const msg = rawMessage.trim();
   if (!msg || msg.length > 350) return false;
   return OUT_OF_CURRICULUM_PATTERNS.some((re) => re.test(msg));
+}
+
+/**
+ * Detects when a student notes that the current question requires a diagram/sketch.
+ * Checked BEFORE misuse gates so students are never penalized and the stem is flagged for teacher review.
+ */
+export function isDiagramReport(rawMessage: string): boolean {
+  const msg = rawMessage.trim();
+  if (!msg || msg.length > 350) return false;
+  return DIAGRAM_REPORT_PATTERNS.some((re) => re.test(msg));
 }
 
 /**

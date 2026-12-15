@@ -13,8 +13,10 @@
     profiles: [],
     topics: [],
     flaggedTurns: [],
+    questionFlags: [],
     budget: null,
     stems: [],
+    allStemsById: new Map(),
     parts: [],
     secretCount: 0,
     telemetry: { turns: 0, promptTokens: 0, completionTokens: 0, leaks: 0 },
@@ -43,6 +45,8 @@
     kpiBank: document.getElementById("kpi-bank"),
 
     flagsTbody: document.getElementById("flags-tbody"),
+    qflagsTbody: document.getElementById("qflags-tbody"),
+    clearAllCooldownsBtn: document.getElementById("clear-all-cooldowns-btn"),
     studentFilter: document.getElementById("student-filter"),
     studentsTbody: document.getElementById("students-tbody"),
 
@@ -133,19 +137,20 @@
 
   async function loadAllData() {
     showNotice("");
-    const [profRes, topicsRes, flagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
+    const [profRes, topicsRes, flagsRes, qflagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
       await Promise.all([
         sb.from("profiles").select("*").order("username", { ascending: true }),
         sb.from("topics").select("*").order("paper", { ascending: true }).order("sort_order", { ascending: true }),
-        sb.from("turns").select("*").eq("is_flagged", true).order("created_at", { ascending: false }).limit(200),
+        sb.from("turns").select("*").eq("is_flagged", true).neq("verdict", "system").order("created_at", { ascending: false }).limit(200),
+        sb.from("question_flags").select("*").order("created_at", { ascending: false }).limit(200),
         sb.from("tutor_budget").select("*").eq("id", true).maybeSingle(),
-        fetchAllPages(() => sb.from("question_stems").select("id, paper, source_ref, total_marks, active").eq("active", true).order("id", { ascending: true })),
+        fetchAllPages(() => sb.from("question_stems").select("id, paper, source_ref, total_marks, active, question_image_url").order("id", { ascending: true })),
         fetchAllPages(() => sb.from("question_parts").select("id, stem_id, topic_id, difficulty, marks").order("id", { ascending: true })),
         sb.from("question_part_secrets").select("part_id", { count: "exact", head: true }),
         sb.from("turns").select("prompt_tokens, completion_tokens, leak_detected").neq("verdict", "system").limit(2000),
       ]);
 
-    const firstErr = [profRes, topicsRes, flagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes]
+    const firstErr = [profRes, topicsRes, flagsRes, qflagsRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes]
       .find((r) => r.error)?.error;
     if (firstErr) {
       showNotice(`Query error: ${firstErr.message}`);
@@ -155,8 +160,11 @@
     state.profiles = profRes.data || [];
     state.topics = topicsRes.data || [];
     state.flaggedTurns = flagsRes.data || [];
+    state.questionFlags = qflagsRes.data || [];
     state.budget = budgetRes.data || null;
-    state.stems = stemsRes.data || [];
+    const allStems = stemsRes.data || [];
+    state.allStemsById = new Map(allStems.map((s) => [s.id, s]));
+    state.stems = allStems.filter((s) => s.active);
     state.parts = partsRes.data || [];
     state.secretCount = secretsRes.count ?? 0;
 
@@ -177,6 +185,7 @@
 
     renderKPIs();
     renderFlags();
+    renderQuestionFlags();
     renderStudents();
     renderBudget();
     renderBank();
@@ -203,7 +212,7 @@
 
   function renderFlags() {
     const profileById = new Map(state.profiles.map((p) => [p.id, p]));
-    const stemById = new Map(state.stems.map((s) => [s.id, s]));
+    const stemById = state.allStemsById;
 
     if (!state.flaggedTurns.length) {
       els.flagsTbody.innerHTML = `<tr><td colspan="6" class="muted">No flagged misuse turns recorded.</td></tr>`;
@@ -234,6 +243,87 @@
       .join("");
 
     wireActionButtons(els.flagsTbody);
+  }
+
+  function renderQuestionFlags() {
+    if (!els.qflagsTbody) return;
+    const profileById = new Map(state.profiles.map((p) => [p.id, p]));
+
+    if (!state.questionFlags.length) {
+      els.qflagsTbody.innerHTML = `<tr><td colspan="7" class="muted">No flagged questions recorded.</td></tr>`;
+      return;
+    }
+
+    els.qflagsTbody.innerHTML = state.questionFlags
+      .map((f) => {
+        const prof = profileById.get(f.user_id);
+        const stem = state.allStemsById.get(f.stem_id);
+        const reasonPill = f.reason === "diagram_question"
+          ? `<span class="pill accent">Diagram</span>`
+          : `<span class="pill warn">Not in syllabus</span>`;
+        const refText = stem?.source_ref || f.stem_id;
+        const refCell = stem?.question_image_url
+          ? `<a href="${esc(stem.question_image_url)}" target="_blank" rel="noopener" class="mono">${esc(refText)} ↗</a>`
+          : `<span class="mono">${esc(refText)}</span>`;
+        const poolBadge = stem?.active
+          ? `<span class="pill good">Active in pool</span>`
+          : `<span class="pill danger">Quarantined (${esc(f.status)})</span>`;
+        return `
+          <tr>
+            <td class="mono">${esc(formatDateTime(f.created_at))}</td>
+            <td>${esc(formatStudentLabel(prof))}</td>
+            <td>${reasonPill}</td>
+            <td>${refCell}</td>
+            <td>${esc(f.student_note || "—")}</td>
+            <td>${poolBadge}</td>
+            <td style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn sm good" data-reenable-stem="${esc(f.stem_id)}" type="button">Re-enable in Pool</button>
+              <button class="btn sm" data-deactivate-stem="${esc(f.stem_id)}" type="button">Keep Out</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    els.qflagsTbody.querySelectorAll("[data-reenable-stem]").forEach((btn) => {
+      btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-reenable-stem"), true));
+    });
+    els.qflagsTbody.querySelectorAll("[data-deactivate-stem]").forEach((btn) => {
+      btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-deactivate-stem"), false));
+    });
+  }
+
+  async function reviewFlaggedStem(stemId, reactivate) {
+    if (!stemId) return;
+    const [stemRes, flagRes] = await Promise.all([
+      sb.from("question_stems").update({ active: Boolean(reactivate) }).eq("id", stemId),
+      sb
+        .from("question_flags")
+        .update({ status: reactivate ? "dismissed" : "deactivated" })
+        .eq("stem_id", stemId)
+        .eq("status", "open"),
+    ]);
+    if (stemRes.error || flagRes.error) {
+      showNotice(`Failed to update stem ${stemId}: ${(stemRes.error || flagRes.error).message}`);
+      return;
+    }
+    await loadAllData();
+  }
+
+  async function clearAllActiveCooldowns() {
+    const penalized = state.profiles.filter(
+      (p) => p.role === "student" && (p.is_locked || p.strike_count > 0 || p.cooldown_until)
+    );
+    if (!penalized.length) return;
+    const { error } = await sb
+      .from("profiles")
+      .update({ strike_count: 0, last_strike_at: null, cooldown_until: null, is_locked: false })
+      .in("id", penalized.map((p) => p.id));
+    if (error) {
+      showNotice(`Failed to clear cooldowns: ${error.message}`);
+      return;
+    }
+    await loadAllData();
   }
 
   function renderStudents() {
@@ -570,11 +660,16 @@
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-tab");
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      ["flags", "students", "budget", "bank"].forEach((id) => {
-        document.getElementById(`tab-${id}`).classList.toggle("hidden", id !== target);
+      ["flags", "qflags", "students", "budget", "bank"].forEach((id) => {
+        const el = document.getElementById(`tab-${id}`);
+        if (el) el.classList.toggle("hidden", id !== target);
       });
     });
   });
+
+  if (els.clearAllCooldownsBtn) {
+    els.clearAllCooldownsBtn.addEventListener("click", clearAllActiveCooldowns);
+  }
 
   els.studentFilter.addEventListener("change", renderStudents);
   els.drawerCloseBtn.addEventListener("click", () => {
