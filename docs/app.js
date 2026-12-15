@@ -3239,14 +3239,132 @@
 
   /* ---------- Student Learner Profile Page ---------- */
 
-  function formatConfidenceLabel(rawConf) {
-    if (!rawConf) return { label: "Early Estimate", cls: "accent" };
-    const norm = String(rawConf).trim().toLowerCase();
-    if (norm === "high") return { label: "High", cls: "good" };
-    if (norm === "medium-high" || norm === "med-high") return { label: "Medium-High", cls: "good" };
-    if (norm === "medium") return { label: "Medium", cls: "accent" };
-    if (norm === "low") return { label: "Low", cls: "warn" };
-    return { label: String(rawConf), cls: "accent" };
+  /**
+   * Honest evidence-based confidence calculation (0-100 score -> Low / Medium / High).
+   * Prevents Term-1 unit tests alone from claiming "High" confidence without full
+   * syllabus coverage, tighter prediction bands, and independent unaided practice.
+   */
+  function computeCalibratedConfidence({
+    latestPred,
+    totalTopics,
+    supCoveredCount,
+    practiceCoveredCount,
+    totalUnaided,
+  }) {
+    const tCount = Math.max(1, totalTopics || 8);
+    if (!latestPred || latestPred.predicted_raw == null) {
+      // Early estimate from tutor mastery only
+      const score = Math.round(
+        Math.min(1, practiceCoveredCount / tCount) * 28 + Math.min(1, totalUnaided / 12) * 22
+      );
+      if (score >= 42) return { tier: "medium", label: "Medium", cls: "accent", score, reason: "Based on tutor practice only (no supervised exam calibration yet)" };
+      return { tier: "low", label: "Low", cls: "warn", score, reason: "Early estimate — complete more topics & tests to build confidence" };
+    }
+
+    const supCount = Math.max(0, Number(latestPred.supervised_count ?? 0));
+    const bandWidth =
+      Array.isArray(latestPred.band) && latestPred.band.length === 2
+        ? Math.max(0, Number(latestPred.band[1]) - Number(latestPred.band[0]))
+        : 16;
+
+    // 1. Supervised test depth (max 30 pts; 4-5 unit tests earn 15-19 pts; 8+ earns full 30)
+    const testPts = Math.min(1, supCount / 8) * 30;
+    // 2. Supervised syllabus coverage (max 30 pts)
+    const supCovPts = Math.min(1, supCoveredCount / tCount) * 30;
+    // 3. Independent tutor practice breadth & unaided solves (max 25 pts)
+    const pracPts =
+      Math.min(1, practiceCoveredCount / tCount) * 15 +
+      Math.min(1, totalUnaided / 12) * 10;
+    // 4. Prediction band tightness (max 15 pts; wide ±8 P3 bands get only 4 pts)
+    const bandPts = bandWidth <= 8 ? 15 : bandWidth <= 11 ? 10 : bandWidth <= 14 ? 7 : 4;
+
+    const totalPts = Math.round(testPts + supCovPts + pracPts + bandPts);
+
+    // High confidence is strictly gated: strong evidence score + near-full coverage + >=8 unaided solves + tight band
+    const qualifiesHigh =
+      totalPts >= 78 &&
+      supCoveredCount >= Math.max(1, tCount - 1) &&
+      totalUnaided >= 8 &&
+      bandWidth <= 12;
+
+    if (qualifiesHigh) {
+      return {
+        tier: "high",
+        label: "High",
+        cls: "good",
+        score: totalPts,
+        reason: `${supCount} supervised tests, ${supCoveredCount}/${tCount} topics covered, ${totalUnaided} unaided solves`,
+      };
+    }
+    if (totalPts >= 45) {
+      return {
+        tier: "medium",
+        label: "Medium",
+        cls: "accent",
+        score: totalPts,
+        reason: `${supCount} supervised tests (${supCoveredCount}/${tCount} topics) · ${totalUnaided} unaided tutor solves`,
+      };
+    }
+    return {
+      tier: "low",
+      label: "Low",
+      cls: "warn",
+      score: totalPts,
+      reason: `Wide ±${Math.round(bandWidth / 2)} band or limited topic evidence (${supCoveredCount}/${tCount} supervised, ${totalUnaided} unaided)`,
+    };
+  }
+
+  /**
+   * Maps predicted raw mark (/75) + confidence tier to CAIE 9709 grade badge.
+   * A* strictly requires >= 66/75 AND High confidence.
+   */
+  function computePredictedGrade(rawMark, maxMark, confidenceTier) {
+    const pct75 = maxMark > 0 ? (rawMark / maxMark) * 75 : rawMark;
+    if (pct75 >= 66) {
+      if (confidenceTier === "high") {
+        return { letter: "A*", gradeClass: "grade-astar", astarPendingConfidence: false };
+      }
+      return { letter: "A", gradeClass: "grade-a", astarPendingConfidence: true };
+    }
+    if (pct75 >= 56) return { letter: "A", gradeClass: "grade-a", astarPendingConfidence: false };
+    if (pct75 >= 48) return { letter: "B", gradeClass: "grade-b", astarPendingConfidence: false };
+    if (pct75 >= 40) return { letter: "C", gradeClass: "grade-c", astarPendingConfidence: false };
+    if (pct75 >= 32) return { letter: "D", gradeClass: "grade-d", astarPendingConfidence: false };
+    if (pct75 >= 24) return { letter: "E", gradeClass: "grade-e", astarPendingConfidence: false };
+    return { letter: "U", gradeClass: "grade-u", astarPendingConfidence: false };
+  }
+
+  function renderGradeBadgeHtml(gradeInfo) {
+    if (gradeInfo.gradeClass === "grade-astar") {
+      return `
+        <span class="grade-badge grade-astar" title="Predicted A* (High Confidence unlocked)">
+          <span class="astar-sparkle s1" aria-hidden="true">✦</span>
+          <span class="astar-sparkle s2" aria-hidden="true">✦</span>
+          <span class="astar-sparkle s3" aria-hidden="true">✧</span>
+          <span class="grade-badge-text">A*</span>
+        </span>
+      `;
+    }
+    return `<span class="grade-badge ${gradeInfo.gradeClass}">${escapeHtml(gradeInfo.letter)}</span>`;
+  }
+
+  function renderGradePathwayHtml(rawMark, maxMark) {
+    const pct = Math.max(0, Math.min(100, (rawMark / Math.max(1, maxMark)) * 100));
+    // Visual pathway maps 35/75 (47%) -> 75/75 (100%) across the yellow -> green -> A* track
+    const normPos = Math.max(3, Math.min(97, ((pct - 40) / 60) * 100));
+    return `
+      <div class="grade-pathway-wrap" aria-label="Grade progression pathway">
+        <div class="grade-pathway-track">
+          <div class="grade-pathway-pin" style="left: ${normPos.toFixed(1)}%;"></div>
+        </div>
+        <div class="grade-pathway-ticks">
+          <span>C</span>
+          <span>B</span>
+          <span>A</span>
+          <span>A*</span>
+        </div>
+      </div>
+    `;
   }
 
   function closeLearnerProfileModal() {
@@ -3282,7 +3400,7 @@
         .maybeSingle(),
       supabaseClient
         .from("mastery")
-        .select("topic_id, score, self_rating, supervised_score, unsupervised_score, total_attempts")
+        .select("topic_id, score, self_rating, supervised_score, supervised_evidence_count, unsupervised_score, unaided_correct, total_attempts")
         .eq("user_id", state.authUser.id),
     ]);
 
@@ -3297,10 +3415,23 @@
 
     const topicsForPaper = state.topics || [];
     const scoredValues = [];
+    let supCoveredCount = 0;
+    let practiceCoveredCount = 0;
+    let totalUnaided = 0;
 
     const topicRowsHtml = topicsForPaper
       .map((t) => {
         const m = masteryByTopic.get(t.id);
+        if (m) {
+          if (Number(m.supervised_evidence_count ?? 0) > 0 || m.supervised_score != null) {
+            supCoveredCount += 1;
+          }
+          if (Number(m.total_attempts ?? 0) > 0) {
+            practiceCoveredCount += 1;
+          }
+          totalUnaided += Number(m.unaided_correct ?? 0);
+        }
+
         let scoreVal = null;
         if (m && m.score != null && Number.isFinite(Number(m.score))) {
           scoreVal = Math.min(10, Math.max(0, Number(m.score)));
@@ -3333,57 +3464,89 @@
         topicRowsHtml || `<div class="faint-note">No syllabus topics loaded yet.</div>`;
     }
 
-    // Render Predicted Score + Confidence card
+    // Render Predicted Score + Grade Badge + Calibrated Confidence card
     const preds = state.profile?.predictions && typeof state.profile.predictions === "object"
       ? state.profile.predictions
       : {};
     const latestPred = preds[paper]?.latest || null;
+
+    const conf = computeCalibratedConfidence({
+      latestPred,
+      totalTopics: topicsForPaper.length,
+      supCoveredCount,
+      practiceCoveredCount,
+      totalUnaided,
+    });
 
     if (els.profilePredictionCard) {
       if (latestPred && latestPred.predicted_raw != null) {
         const rawNum = Number(latestPred.predicted_raw);
         const maxNum = Number(latestPred.max || 75);
         const roundedRaw = Number.isInteger(rawNum) ? String(rawNum) : rawNum.toFixed(1);
+        const gradeInfo = computePredictedGrade(rawNum, maxNum, conf.tier);
         const bandText =
           Array.isArray(latestPred.band) && latestPred.band.length === 2
             ? `Expected band: ${latestPred.band[0]}–${latestPred.band[1]} / ${maxNum}`
             : "";
-        const conf = formatConfidenceLabel(latestPred.confidence);
+        const astarGateNote = gradeInfo.astarPendingConfidence
+          ? `<div class="astar-gate-note">On A* pace — build <strong>High</strong> confidence across topics to unlock A*</div>`
+          : "";
         els.profilePredictionCard.innerHTML = `
-          <div>
-            <div class="profile-pred-label">Predicted ${escapeHtml(paper)} Exam Score</div>
-            <div class="profile-pred-score">${escapeHtml(roundedRaw)} <span>/ ${escapeHtml(maxNum)}</span></div>
-            ${bandText ? `<div class="profile-pred-range">${escapeHtml(bandText)}</div>` : ""}
+          <div class="profile-pred-top">
+            <div>
+              <div class="profile-pred-label">Predicted ${escapeHtml(paper)} Exam Score</div>
+              <div class="profile-pred-score-row">
+                <div class="profile-pred-score">${escapeHtml(roundedRaw)} <span>/ ${escapeHtml(maxNum)}</span></div>
+                ${renderGradeBadgeHtml(gradeInfo)}
+              </div>
+              ${bandText ? `<div class="profile-pred-range">${escapeHtml(bandText)}</div>` : ""}
+              ${astarGateNote}
+            </div>
+            <div class="profile-pred-conf">
+              <span class="profile-pred-conf-label">Confidence</span>
+              <span class="pill ${conf.cls}" title="${escapeHtml(conf.reason)}">${escapeHtml(conf.label)}</span>
+            </div>
           </div>
-          <div class="profile-pred-conf">
-            <span class="profile-pred-conf-label">Confidence</span>
-            <span class="pill ${conf.cls}">${escapeHtml(conf.label)}</span>
-          </div>
+          ${renderGradePathwayHtml(rawNum, maxNum)}
         `;
       } else if (scoredValues.length > 0) {
         const avg10 = scoredValues.reduce((a, b) => a + b, 0) / scoredValues.length;
-        const estRaw = (Math.round((avg10 / 10) * 75 * 2) / 2).toFixed(1).replace(/\.0$/, "");
+        const estRawNum = Math.round((avg10 / 10) * 75 * 2) / 2;
+        const estRaw = estRawNum.toFixed(1).replace(/\.0$/, "");
+        const gradeInfo = computePredictedGrade(estRawNum, 75, conf.tier);
+        const astarGateNote = gradeInfo.astarPendingConfidence
+          ? `<div class="astar-gate-note">On A* pace — build <strong>High</strong> confidence across topics to unlock A*</div>`
+          : "";
         els.profilePredictionCard.innerHTML = `
-          <div>
-            <div class="profile-pred-label">Estimated ${escapeHtml(paper)} Score</div>
-            <div class="profile-pred-score">${escapeHtml(estRaw)} <span>/ 75</span></div>
-            <div class="profile-pred-range">Based on your current topic mastery across ${scoredValues.length} topics</div>
+          <div class="profile-pred-top">
+            <div>
+              <div class="profile-pred-label">Estimated ${escapeHtml(paper)} Score</div>
+              <div class="profile-pred-score-row">
+                <div class="profile-pred-score">${escapeHtml(estRaw)} <span>/ 75</span></div>
+                ${renderGradeBadgeHtml(gradeInfo)}
+              </div>
+              <div class="profile-pred-range">Based on your current topic mastery across ${scoredValues.length} topics</div>
+              ${astarGateNote}
+            </div>
+            <div class="profile-pred-conf">
+              <span class="profile-pred-conf-label">Confidence</span>
+              <span class="pill ${conf.cls}" title="${escapeHtml(conf.reason)}">${escapeHtml(conf.label)}</span>
+            </div>
           </div>
-          <div class="profile-pred-conf">
-            <span class="profile-pred-conf-label">Confidence</span>
-            <span class="pill accent">Early Estimate</span>
-          </div>
+          ${renderGradePathwayHtml(estRawNum, 75)}
         `;
       } else {
         els.profilePredictionCard.innerHTML = `
-          <div>
-            <div class="profile-pred-label">Predicted ${escapeHtml(paper)} Exam Score</div>
-            <div class="profile-pred-score">— <span>/ 75</span></div>
-            <div class="profile-pred-range">Complete a few practice questions to build your estimate.</div>
-          </div>
-          <div class="profile-pred-conf">
-            <span class="profile-pred-conf-label">Confidence</span>
-            <span class="pill warn">Building</span>
+          <div class="profile-pred-top">
+            <div>
+              <div class="profile-pred-label">Predicted ${escapeHtml(paper)} Exam Score</div>
+              <div class="profile-pred-score">— <span>/ 75</span></div>
+              <div class="profile-pred-range">Complete a few practice questions to build your estimate.</div>
+            </div>
+            <div class="profile-pred-conf">
+              <span class="profile-pred-conf-label">Confidence</span>
+              <span class="pill warn">Low</span>
+            </div>
           </div>
         `;
       }

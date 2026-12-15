@@ -2216,14 +2216,169 @@ select {
 
 .profile-prediction-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 12px;
   padding: 16px 18px;
   border-radius: 12px;
   border: 1px solid rgba(96, 165, 250, 0.35);
   background: linear-gradient(135deg, rgba(37, 99, 235, 0.16), rgba(15, 23, 42, 0.7));
+}
+
+.profile-pred-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.profile-pred-score-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.grade-badge {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+
+/* Smooth yellow -> lime -> emerald green pathway across C, B, A */
+.grade-badge.grade-c {
+  background: linear-gradient(135deg, #fde047, #eab308);
+  color: #1f1702;
+  border: 1px solid rgba(254, 240, 138, 0.7);
+}
+
+.grade-badge.grade-b {
+  background: linear-gradient(135deg, #eab308 0%, #84cc16 100%);
+  color: #0d1b06;
+  border: 1px solid rgba(190, 242, 100, 0.7);
+}
+
+.grade-badge.grade-a {
+  background: linear-gradient(135deg, #4ade80 0%, #16a34a 100%);
+  color: #032110;
+  border: 1px solid rgba(134, 239, 172, 0.75);
+  box-shadow: 0 4px 16px rgba(34, 197, 94, 0.35);
+}
+
+.grade-badge.grade-d {
+  background: linear-gradient(135deg, #fb923c, #d97706);
+  color: #1f0e02;
+}
+
+.grade-badge.grade-e,
+.grade-badge.grade-u {
+  background: linear-gradient(135deg, #f87171, #dc2626);
+  color: #ffffff;
+}
+
+/* Gated A* animated badge (requires High confidence) */
+.grade-badge.grade-astar {
+  background: linear-gradient(115deg, #22c55e 0%, #a3e635 30%, #fde047 52%, #34d399 78%, #22c55e 100%);
+  background-size: 240% 240%;
+  color: #052e16;
+  border: 1px solid rgba(254, 240, 138, 0.9);
+  padding: 0 15px;
+  animation: astarShimmer 2.8s ease-in-out infinite, astarGlow 2.4s ease-in-out infinite;
+  overflow: visible;
+}
+
+.grade-badge-text {
+  position: relative;
+  z-index: 2;
+}
+
+.astar-sparkle {
+  position: absolute;
+  color: #fef08a;
+  font-size: 11px;
+  line-height: 1;
+  pointer-events: none;
+  z-index: 3;
+  text-shadow: 0 0 6px rgba(254, 240, 138, 0.95);
+  animation: astarSparkle 1.9s ease-in-out infinite;
+}
+
+.astar-sparkle.s1 { top: -7px; right: -6px; animation-delay: 0s; }
+.astar-sparkle.s2 { bottom: -6px; left: -5px; font-size: 9px; animation-delay: 0.65s; }
+.astar-sparkle.s3 { top: -6px; left: 42%; font-size: 8px; animation-delay: 1.25s; }
+
+@keyframes astarShimmer {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+@keyframes astarGlow {
+  0%, 100% { box-shadow: 0 0 10px rgba(74, 222, 128, 0.5), 0 0 22px rgba(250, 204, 21, 0.35); }
+  50% { box-shadow: 0 0 16px rgba(74, 222, 128, 0.85), 0 0 32px rgba(250, 204, 21, 0.65); }
+}
+
+@keyframes astarSparkle {
+  0%, 100% { opacity: 0.25; transform: scale(0.7) rotate(0deg); }
+  50% { opacity: 1; transform: scale(1.25) rotate(22deg); }
+}
+
+.astar-gate-note {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: #fde68a;
+}
+
+.grade-pathway-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.grade-pathway-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #facc15 0%, #eab308 22%, #a3e635 50%, #22c55e 76%, #10b981 90%, #fde047 100%);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+.grade-pathway-pin {
+  position: absolute;
+  top: 50%;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2.5px solid #0f172a;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.55), 0 2px 6px rgba(0, 0, 0, 0.5);
+  transform: translate(-50%, -50%);
+}
+
+.grade-pathway-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 0 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .grade-badge.grade-astar,
+  .astar-sparkle {
+    animation: none;
+  }
 }
 
 .profile-pred-label {
