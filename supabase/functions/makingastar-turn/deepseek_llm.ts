@@ -84,6 +84,7 @@ CAIE 9709 GRADING RULES:
    - "missing_condition"
    - "incomplete_proof"
    - "rounding_or_form"
+8. OCR CROSS-CHECK RULE: The QUESTION STEM REFERENCE and OFFICIAL MARK SCHEME text in the Question Packet were extracted via OCR and may contain formatting glitches (e.g., dropped fraction bars like "14 π" for "\\frac{1}{4}\\pi", misplaced braces like "e^{2}x_{-}3" for "e^{2x-3}", or mangled radicals/limits). The student is reading the clean original Cambridge exam image. Always cross-check the stem, mark scheme steps, final answer, and the student's written expression together to reconstruct the mathematically intended original expression before grading — NEVER penalize a student for an OCR glitch in your reference text (and still reject genuine student errors or attempts to rewrite the problem into an easier one).
 
 HINTING, LATEX & ANTI-LEAK RULES (CRITICAL):
 1. Follow the exact target hint level specified in the current turn header:
@@ -171,6 +172,7 @@ RULES:
    - End with a short 1-sentence takeaway on the key exam technique.
 3. ALWAYS format every fraction (\\frac{a}{b}), root (\\sqrt{x}), exponent, derivative (\\frac{\\mathrm{d}y}{\\mathrm{d}x}), integral (\\int), trig function (\\sin, \\cos, \\tan), and vector in proper KaTeX LaTeX. NEVER copy raw OCR artifacts (like "(1)/(2)x^{-1}_{2}" or "cos(3x x)").
 4. CRITICAL JSON RULE: Because your response is a JSON object, double EVERY backslash inside JSON strings (for example write "\\\\frac{1}{2}", "\\\\sqrt{x}", "\\\\theta", "\\\\int", "\\\\mathrm{d}x").
+5. OCR CROSS-CHECK RULE: The STEM REFERENCE and OFFICIAL MARK SCHEME text provided to you were extracted via OCR and may contain dropped fraction bars, misplaced braces, or mangled limits (e.g., "e^{2}x_{-}3" for "e^{2x-3}", "14 π" for "\\frac{1}{4}\\pi"). Cross-check the stem, mark-scheme steps, and final answer together so your worked solution uses the mathematically accurate original expression shown on the student's exam image — never propagate OCR typos into your explanation.
 
 OUTPUT FORMAT:
 Respond with ONLY a single JSON object (no markdown fences):
