@@ -57,6 +57,7 @@
     <nav class="tabs" aria-label="Admin sections">
       <button class="tab-btn active" data-tab="flags" type="button">Flagged Misuse</button>
       <button class="tab-btn" data-tab="qflags" type="button">Flagged Questions</button>
+      <button class="tab-btn" data-tab="selfmarks" type="button">Self-Marks &amp; Pacing</button>
       <button class="tab-btn" data-tab="tutor" type="button">Ask Tutor Insights</button>
       <button class="tab-btn" data-tab="students" type="button">Students &amp; Profiles</button>
       <button class="tab-btn" data-tab="budget" type="button">Budget &amp; Usage</button>
@@ -134,6 +135,37 @@
               </tr>
             </thead>
             <tbody id="qflags-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Tab 1d: Self-Marks & Rapid High-Score Pacing Flags -->
+      <section id="tab-selfmarks" class="card hidden">
+        <div class="toolbar-row">
+          <div>
+            <strong>Student Self-Marks &amp; Rapid High-Score Flags</strong>
+            <div class="faint">Shows both AI marks and the student's edited master copy. Expects ~1 minute per mark — flags students who submit multiple quick answers with high self-scores.</div>
+          </div>
+          <select id="selfmarks-filter" class="input" style="padding:5px 8px;font-size:12.5px;">
+            <option value="ALL">All Self-Mark Edits</option>
+            <option value="FLAGGED">Rapid High-Score Flags Only</option>
+          </select>
+        </div>
+        <div id="selfmarks-flag-banner" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;"></div>
+        <div style="overflow-x:auto;">
+          <table>
+            <thead>
+              <tr>
+                <th>Timestamp</th>
+                <th>Student</th>
+                <th>Question</th>
+                <th>AI vs Master</th>
+                <th>Time vs Expected</th>
+                <th>Status</th>
+                <th>Note / Inspect</th>
+              </tr>
+            </thead>
+            <tbody id="selfmarks-tbody"></tbody>
           </table>
         </div>
       </section>

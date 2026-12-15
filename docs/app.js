@@ -258,6 +258,11 @@
     tutorMessagesByKey: {}, // { "<sessionId>:<stemId>": Array<row> }
     tutorSending: false,
     tutorPendingText: null,
+    editingMarksTurnId: null,
+    editingMarksDraft: null, // { turnId, marks, maxMarks, breakdown, note, saving }
+    nextQDialogDiffFeedback: "just_right",
+    nextQDialogShowDiff: false,
+    stemsSinceDiffPrompt: 2,
   };
 
   // DOM refs
@@ -299,6 +304,15 @@
     welcomeIntroOverlay: document.getElementById("welcome-intro-overlay"),
     welcomeIntroTitle: document.getElementById("welcome-intro-title"),
     welcomeIntroDismissBtn: document.getElementById("welcome-intro-dismiss-btn"),
+
+    nextQOverlay: document.getElementById("next-question-overlay"),
+    nextQSubtitle: document.getElementById("next-q-subtitle"),
+    nextQDiffBox: document.getElementById("next-q-diff-box"),
+    nextQDiffLabel: document.getElementById("next-q-diff-label"),
+    nextQSystemBtn: document.getElementById("next-q-system-btn"),
+    nextQSameBtn: document.getElementById("next-q-same-btn"),
+    nextQSameTitle: document.getElementById("next-q-same-title"),
+    nextQCancelBtn: document.getElementById("next-q-cancel-btn"),
 
     composerForm: document.getElementById("composer-form"),
     composerLines: document.getElementById("composer-lines"),
@@ -1354,8 +1368,17 @@
         : "";
 
       let totalBadgeHtml = "";
+      let aiRefHtml = "";
+      let editMarksBtnHtml = "";
+      let selfMarkEditorHtml = "";
+
+      const isSubmittedGradedTurn =
+        Number(turn.max_marks ?? 0) > 0 &&
+        (turn.verdict === "correct" || turn.verdict === "partial" || turn.verdict === "incorrect") &&
+        String(turn.student_message || "") !== "[Requested mark scheme & explanation]";
+
       if (
-        markPills.length > 0 &&
+        (markPills.length > 0 || isSubmittedGradedTurn) &&
         Number(turn.max_marks ?? 0) > 0 &&
         turn.verdict !== "system" &&
         turn.verdict !== "clarification"
@@ -1364,6 +1387,56 @@
         const maxM = Number(turn.max_marks ?? 0);
         const totalCls = earnedM >= maxM ? "good" : earnedM > 0 ? "accent" : "warn";
         totalBadgeHtml = `<span class="marks-total-badge ${totalCls}"><strong>TOTAL: ${earnedM}/${maxM}</strong></span>`;
+
+        if (turn.student_awarded_marks != null) {
+          const aiM = turn.ai_awarded_marks != null ? Number(turn.ai_awarded_marks) : earnedM;
+          aiRefHtml = `<span class="ai-mark-ref" title="Your self-mark is saved as the master copy; AI score is also recorded">AI: ${aiM}/${maxM} · Master</span>`;
+        }
+
+        if (isSubmittedGradedTurn && !state.profile?.is_locked) {
+          const isEditingThis = state.editingMarksTurnId === turn.id;
+          editMarksBtnHtml = `<button class="btn-edit-marks" type="button" data-action="toggle-edit-marks" data-turn-id="${escapeHtml(turn.id)}">${isEditingThis ? "Close" : "✎ Edit Marks"}</button>`;
+          if (isEditingThis && state.editingMarksDraft && state.editingMarksDraft.turnId === turn.id) {
+            const d = state.editingMarksDraft;
+            const pillsEditHtml = Array.isArray(d.breakdown) && d.breakdown.length > 0
+              ? `<div class="self-mark-pills">${d.breakdown
+                  .map(
+                    (b, i) =>
+                      `<button type="button" class="self-mark-pill-btn ${b.earned ? "earned" : ""}" data-mark-idx="${i}" title="${escapeHtml(b.reason || "Click to toggle mark")}">${escapeHtml(b.code || "M")} ${b.earned ? "✓" : "·"}</button>`
+                  )
+                  .join("")}</div>`
+              : "";
+            const aiBase = turn.ai_awarded_marks != null ? Number(turn.ai_awarded_marks) : Number(turn.awarded_marks ?? 0);
+            selfMarkEditorHtml = `
+              <div class="self-mark-editor" data-editor-turn="${escapeHtml(turn.id)}">
+                <div class="self-mark-head">
+                  <strong>Edit Your Mark Scheme (Your score becomes the master copy)</strong>
+                  <span class="faint-note">AI marked: ${aiBase}/${d.maxMarks}</span>
+                </div>
+                ${pillsEditHtml}
+                <div class="self-mark-controls">
+                  <div class="self-mark-stepper">
+                    <button type="button" class="self-mark-step-btn" data-mark-step="-1" aria-label="Subtract 1 mark">−</button>
+                    <strong><span id="self-mark-val">${d.marks}</span> / ${d.maxMarks}</strong>
+                    <button type="button" class="self-mark-step-btn" data-mark-step="1" aria-label="Add 1 mark">+</button>
+                  </div>
+                  <input
+                    id="self-mark-note"
+                    class="self-mark-note-input"
+                    type="text"
+                    maxlength="240"
+                    placeholder="Optional note (e.g. used equivalent method)"
+                    value="${escapeHtml(d.note || "")}"
+                  />
+                </div>
+                <div class="self-mark-actions">
+                  <button type="button" class="btn-ghost" data-action="cancel-edit-marks">Cancel</button>
+                  <button type="button" class="btn-primary" data-action="save-edit-marks" ${d.saving ? "disabled" : ""}>${d.saving ? "Saving..." : "Save My Marks"}</button>
+                </div>
+              </div>
+            `;
+          }
+        }
       }
 
       const msCardHtml = renderMarkSchemePngCard(turn);
@@ -1378,7 +1451,10 @@
             <span>${escapeHtml(stageLabel(turn.stage_after))}</span>
             ${markPills}
             ${totalBadgeHtml}
+            ${aiRefHtml}
+            ${editMarksBtnHtml}
           </div>
+          ${selfMarkEditorHtml}
         </div>
       `);
     }
@@ -1445,9 +1521,58 @@
     const revealBtn = document.getElementById("reveal-solution-btn");
     if (revealBtn) revealBtn.addEventListener("click", handleRevealSolution);
     const nextQBtn = document.getElementById("next-question-btn");
-    if (nextQBtn) nextQBtn.addEventListener("click", handleNextQuestion);
+    if (nextQBtn) nextQBtn.addEventListener("click", openNextQuestionDialog);
     const finInlineBtn = document.getElementById("finish-session-inline-btn");
     if (finInlineBtn) finInlineBtn.addEventListener("click", handleEndSession);
+
+    els.threadInner.querySelectorAll('[data-action="toggle-edit-marks"]').forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const turnId = btn.getAttribute("data-turn-id");
+        if (turnId) toggleEditMarks(turnId);
+      });
+    });
+
+    const editorEl = els.threadInner.querySelector(".self-mark-editor");
+    if (editorEl && state.editingMarksDraft) {
+      editorEl.querySelectorAll("[data-mark-idx]").forEach((pBtn) => {
+        pBtn.addEventListener("click", () => {
+          const idx = Number(pBtn.getAttribute("data-mark-idx"));
+          const d = state.editingMarksDraft;
+          if (!d || !Array.isArray(d.breakdown) || !d.breakdown[idx]) return;
+          d.breakdown[idx].earned = !d.breakdown[idx].earned;
+          const earnedCnt = d.breakdown.filter((b) => b.earned).length;
+          d.marks = Math.min(d.maxMarks, Math.max(0, earnedCnt));
+          renderThread();
+        });
+      });
+      editorEl.querySelectorAll("[data-mark-step]").forEach((sBtn) => {
+        sBtn.addEventListener("click", () => {
+          const delta = Number(sBtn.getAttribute("data-mark-step"));
+          const d = state.editingMarksDraft;
+          if (!d) return;
+          d.marks = Math.min(d.maxMarks, Math.max(0, d.marks + delta));
+          renderThread();
+        });
+      });
+      const noteInput = editorEl.querySelector("#self-mark-note");
+      if (noteInput) {
+        noteInput.addEventListener("input", () => {
+          if (state.editingMarksDraft) state.editingMarksDraft.note = noteInput.value;
+        });
+      }
+      const cancelBtn = editorEl.querySelector('[data-action="cancel-edit-marks"]');
+      if (cancelBtn) {
+        cancelBtn.addEventListener("click", () => {
+          state.editingMarksTurnId = null;
+          state.editingMarksDraft = null;
+          renderThread();
+        });
+      }
+      const saveBtn = editorEl.querySelector('[data-action="save-edit-marks"]');
+      if (saveBtn) {
+        saveBtn.addEventListener("click", handleSaveEditedMarks);
+      }
+    }
 
     els.threadInner.querySelectorAll('[data-action="report-question"]').forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1729,16 +1854,144 @@
     }
   }
 
-  async function handleNextQuestion() {
+  function toggleEditMarks(turnId) {
+    if (state.editingMarksTurnId === turnId) {
+      state.editingMarksTurnId = null;
+      state.editingMarksDraft = null;
+      renderThread();
+      return;
+    }
+    const turn = state.activeTurns.find((t) => t.id === turnId);
+    if (!turn) return;
+    const maxMarks = Math.max(1, Number(turn.max_marks ?? 1));
+    const currentMarks = Math.min(maxMarks, Math.max(0, Number(turn.awarded_marks ?? 0)));
+    const breakdown = Array.isArray(turn.marks_breakdown)
+      ? turn.marks_breakdown.map((b) => ({
+          code: String(b.code || b.mark || "M"),
+          earned: Boolean(b.earned),
+          reason: typeof b.reason === "string" ? b.reason : "",
+        }))
+      : [];
+    state.editingMarksTurnId = turnId;
+    state.editingMarksDraft = {
+      turnId,
+      marks: currentMarks,
+      maxMarks,
+      breakdown,
+      note: turn.student_mark_note || "",
+      saving: false,
+    };
+    renderThread();
+  }
+
+  async function handleSaveEditedMarks() {
+    const d = state.editingMarksDraft;
+    if (!d || d.saving || !state.activeSessionId) return;
+    d.saving = true;
+    renderThread();
+    try {
+      const res = await invokeTutorFunction({
+        action: "update_student_marks",
+        session_id: state.activeSessionId,
+        turn_id: d.turnId,
+        student_awarded_marks: d.marks,
+        student_marks_breakdown: d.breakdown,
+        student_note: d.note || "",
+      });
+      if (res?.turn?.id) {
+        const idx = state.activeTurns.findIndex((t) => t.id === res.turn.id);
+        if (idx >= 0) state.activeTurns[idx] = res.turn;
+      }
+      state.editingMarksTurnId = null;
+      state.editingMarksDraft = null;
+      renderThread();
+    } catch (err) {
+      d.saving = false;
+      renderThread();
+      showBanner("warn", err.message || "Could not save your marks.", { dismissible: true });
+    }
+  }
+
+  function openNextQuestionDialog() {
     if (state.sending || !state.activeSessionId || state.profile?.is_locked) return;
+    if (!els.nextQOverlay) {
+      handleNextQuestion({ topicPreference: "system", difficultyFeedback: null });
+      return;
+    }
+
+    const activeTopicId = state.activeParts?.[0]?.topic_id || null;
+    const activeTopic = state.topics.find((t) => t.id === activeTopicId);
+    const topicName = activeTopic?.name || "this topic";
+
+    if (els.nextQSubtitle) {
+      els.nextQSubtitle.textContent = activeTopic
+        ? `Just finished a ${state.activePaper} question on ${topicName}.`
+        : `Choose how to pick your next ${state.activePaper} question.`;
+    }
+    if (els.nextQSameTitle) {
+      els.nextQSameTitle.textContent = `Stick with ${topicName}`;
+    }
+
+    // Decide whether to show the occasional Too Easy / Just Right / Too Hard pulse
+    const stemId = state.activeStem?.id;
+    const stemTurns = state.activeTurns.filter(
+      (t) => t.stem_id === stemId && t.verdict !== "system" && t.verdict !== "clarification"
+    );
+    const latestGraded = stemTurns[stemTurns.length - 1] || null;
+    const maxM = Number(latestGraded?.max_marks ?? 0);
+    const earnedM = Number(latestGraded?.awarded_marks ?? 0);
+    const ratio = maxM > 0 ? earnedM / maxM : null;
+    const revealed = stemTurns.some((t) => t.stage_after === "teach");
+
+    const didVeryWell = ratio !== null && ratio >= 0.85 && !revealed && stemTurns.length <= 2;
+    const didVeryPoorly = revealed || (ratio !== null && ratio < 0.4);
+    const shouldPromptDiff = (didVeryWell || didVeryPoorly) && state.stemsSinceDiffPrompt >= 2;
+
+    state.nextQDialogShowDiff = shouldPromptDiff;
+    state.nextQDialogDiffFeedback = "just_right";
+
+    if (els.nextQDiffBox) {
+      els.nextQDiffBox.classList.toggle("hidden", !shouldPromptDiff);
+      if (shouldPromptDiff && els.nextQDiffLabel) {
+        els.nextQDiffLabel.textContent = didVeryWell
+          ? "Strong work on that one! How did the difficulty feel?"
+          : "That question was challenging — how did the difficulty feel?";
+      }
+      els.nextQDiffBox.querySelectorAll(".next-q-diff-pill").forEach((pill) => {
+        pill.classList.toggle("selected", pill.getAttribute("data-diff") === "just_right");
+      });
+    }
+
+    els.nextQOverlay.classList.remove("hidden");
+  }
+
+  function closeNextQuestionDialog() {
+    if (els.nextQOverlay) els.nextQOverlay.classList.add("hidden");
+  }
+
+  async function handleNextQuestion({ topicPreference = "system", difficultyFeedback = null } = {}) {
+    if (state.sending || !state.activeSessionId || state.profile?.is_locked) return;
+    closeNextQuestionDialog();
+    if (state.nextQDialogShowDiff) {
+      state.stemsSinceDiffPrompt = 0;
+    } else {
+      state.stemsSinceDiffPrompt += 1;
+    }
+    state.editingMarksTurnId = null;
+    state.editingMarksDraft = null;
     state.sending = true;
     syncComposerLockState();
     startPending("next");
     try {
-      const res = await invokeTutorFunction({
+      const payload = {
         action: "next_question",
         session_id: state.activeSessionId,
-      });
+        topic_preference: topicPreference,
+      };
+      if (difficultyFeedback) {
+        payload.difficulty_feedback = difficultyFeedback;
+      }
+      const res = await invokeTutorFunction(payload);
       stopPending();
       showBanner(null, "");
       if (!applyEdgeResponseDirect(res)) {
@@ -2333,7 +2586,9 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (els.welcomeIntroOverlay && !els.welcomeIntroOverlay.classList.contains("hidden")) {
+      if (els.nextQOverlay && !els.nextQOverlay.classList.contains("hidden")) {
+        closeNextQuestionDialog();
+      } else if (els.welcomeIntroOverlay && !els.welcomeIntroOverlay.classList.contains("hidden")) {
         dismissWelcomeIntro();
       } else if (!els.lightbox.classList.contains("hidden")) {
         els.lightbox.classList.add("hidden");
@@ -2561,6 +2816,41 @@
   if (els.welcomeIntroOverlay) {
     els.welcomeIntroOverlay.addEventListener("click", (e) => {
       if (e.target === els.welcomeIntroOverlay) dismissWelcomeIntro();
+    });
+  }
+  if (els.nextQDiffBox) {
+    els.nextQDiffBox.querySelectorAll(".next-q-diff-pill").forEach((pill) => {
+      pill.addEventListener("click", () => {
+        const val = pill.getAttribute("data-diff") || "just_right";
+        state.nextQDialogDiffFeedback = val;
+        els.nextQDiffBox.querySelectorAll(".next-q-diff-pill").forEach((p) => {
+          p.classList.toggle("selected", p === pill);
+        });
+      });
+    });
+  }
+  if (els.nextQSystemBtn) {
+    els.nextQSystemBtn.addEventListener("click", () => {
+      handleNextQuestion({
+        topicPreference: "system",
+        difficultyFeedback: state.nextQDialogShowDiff ? state.nextQDialogDiffFeedback : null,
+      });
+    });
+  }
+  if (els.nextQSameBtn) {
+    els.nextQSameBtn.addEventListener("click", () => {
+      handleNextQuestion({
+        topicPreference: "same_topic",
+        difficultyFeedback: state.nextQDialogShowDiff ? state.nextQDialogDiffFeedback : null,
+      });
+    });
+  }
+  if (els.nextQCancelBtn) {
+    els.nextQCancelBtn.addEventListener("click", closeNextQuestionDialog);
+  }
+  if (els.nextQOverlay) {
+    els.nextQOverlay.addEventListener("click", (e) => {
+      if (e.target === els.nextQOverlay) closeNextQuestionDialog();
     });
   }
   if (els.askTutorBtn) {

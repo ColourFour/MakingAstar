@@ -9,3 +9,4 @@ node_modules/
 *.credentials.html
 admin/.env
 admin/roster_map.local.csv
+supabase/.temp/

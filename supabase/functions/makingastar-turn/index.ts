@@ -33,7 +33,7 @@ import {
   sanitizeMarksBreakdown,
 } from "./deepseek_llm.ts";
 import { detectAnswerLeak } from "./leak_detector.ts";
-import { updateMasteryAndErrors } from "./mastery.ts";
+import { applyStudentMarkAdjustment, updateMasteryAndErrors } from "./mastery.ts";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
@@ -1183,7 +1183,7 @@ Deno.serve(async (req: Request) => {
       }
 
       // 3. Load current stem, ALL parts & secrets (whole-question grading), last 4 turns on this stem, and learner context
-      const [stemRes, partsRes, recentTurnsRes] = await Promise.all([
+      const [stemRes, partsRes, recentTurnsRes, stemStartRes] = await Promise.all([
         service.from("question_stems").select("*").eq("id", session.current_stem_id).single(),
         service
           .from("question_parts")
@@ -1198,7 +1198,21 @@ Deno.serve(async (req: Request) => {
           .neq("verdict", "system")
           .order("turn_index", { ascending: false })
           .limit(4),
+        service
+          .from("turns")
+          .select("created_at")
+          .eq("session_id", session.id)
+          .eq("stem_id", session.current_stem_id)
+          .order("turn_index", { ascending: true })
+          .limit(1)
+          .maybeSingle(),
       ]);
+      const stemStartMs = stemStartRes?.data?.created_at
+        ? Date.parse(stemStartRes.data.created_at)
+        : NaN;
+      const elapsedSeconds = Number.isFinite(stemStartMs)
+        ? Math.max(0, Math.round((nowMs - stemStartMs) / 1000))
+        : null;
 
       const parts = (partsRes.data || []) as PartInfo[];
       if (stemRes.error || !stemRes.data || parts.length === 0) {
@@ -1559,6 +1573,9 @@ Deno.serve(async (req: Request) => {
             awarded_marks: clampedAwardedMarks,
             max_marks: totalStemMarks,
             marks_breakdown: safeMarksBreakdown,
+            ai_awarded_marks: clampedAwardedMarks,
+            ai_marks_breakdown: safeMarksBreakdown,
+            elapsed_seconds: elapsedSeconds,
             error_type: graded.error_type,
             hint_level_given: transition.hintLevelGiven,
             is_flagged: false,
@@ -2220,10 +2237,227 @@ Deno.serve(async (req: Request) => {
     }
 
     // ------------------------------------------------------------------------
-    // Action 4: next_question (Intelligent mastery/error-driven question routing)
+    // Action 3d: update_student_marks (Student self-marks a submitted answer;
+    // preserves AI marks alongside student's master copy & flags rapid high scores)
+    // ------------------------------------------------------------------------
+    if (action === "update_student_marks") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      const turnId = typeof body.turn_id === "string" ? body.turn_id.trim() : "";
+      const rawStudentMarks = Number(body.student_awarded_marks);
+      const rawNote = typeof body.student_note === "string" ? body.student_note.trim().slice(0, 300) : "";
+
+      if (!sessionId || !turnId || !Number.isFinite(rawStudentMarks)) {
+        return jsonResponse({ error: "session_id, turn_id, and student_awarded_marks are required" }, 400);
+      }
+
+      const [sessRes, turnRes] = await Promise.all([
+        service
+          .from("sessions")
+          .select("*")
+          .eq("id", sessionId)
+          .eq("user_id", userId)
+          .maybeSingle(),
+        service
+          .from("turns")
+          .select("*")
+          .eq("id", turnId)
+          .eq("session_id", sessionId)
+          .eq("user_id", userId)
+          .maybeSingle(),
+      ]);
+
+      if (sessRes.error || !sessRes.data) {
+        return jsonResponse({ error: "Session not found" }, 404);
+      }
+      if (turnRes.error || !turnRes.data) {
+        return jsonResponse({ error: "Turn not found" }, 404);
+      }
+
+      const session = sessRes.data as SessionRow;
+      // deno-lint-ignore no-explicit-any
+      const turn = turnRes.data as any;
+
+      const isGradedAttempt =
+        (turn.verdict === "correct" || turn.verdict === "partial" || turn.verdict === "incorrect") &&
+        String(turn.student_message || "") !== "[Requested mark scheme & explanation]";
+
+      if (!isGradedAttempt) {
+        // Also allow editing on a reveal_solution turn ONLY if the student already submitted >=1 real attempt on this stem
+        const { count: priorAttempts } = await service
+          .from("turns")
+          .select("id", { count: "exact", head: true })
+          .eq("session_id", sessionId)
+          .eq("stem_id", turn.stem_id)
+          .in("verdict", ["correct", "partial", "incorrect"])
+          .neq("student_message", "[Requested mark scheme & explanation]");
+        if (!priorAttempts || priorAttempts < 1) {
+          return jsonResponse(
+            { error: "Submit your working first before editing your mark scheme." },
+            400,
+          );
+        }
+      }
+
+      const maxMarks = Math.max(1, Number(turn.max_marks ?? 1));
+      const clampedStudentMarks = Math.min(maxMarks, Math.max(0, Math.round(rawStudentMarks)));
+
+      // Preserve the AI baseline on the very first edit (never overwrite it on re-edits)
+      const aiMarks = turn.ai_awarded_marks != null
+        ? Number(turn.ai_awarded_marks)
+        : Number(turn.awarded_marks ?? 0);
+      const aiBreakdown = Array.isArray(turn.ai_marks_breakdown)
+        ? turn.ai_marks_breakdown
+        : Array.isArray(turn.marks_breakdown)
+        ? turn.marks_breakdown
+        : [];
+
+      const incomingBreakdown = Array.isArray(body.student_marks_breakdown)
+        ? body.student_marks_breakdown
+            // deno-lint-ignore no-explicit-any
+            .filter((b: any) => b && typeof b.code === "string")
+            // deno-lint-ignore no-explicit-any
+            .map((b: any) => ({
+              code: String(b.code).slice(0, 32),
+              earned: Boolean(b.earned),
+              reason: typeof b.reason === "string" ? b.reason.slice(0, 200) : "",
+            }))
+        : aiBreakdown;
+
+      const previousMasterMarks = turn.student_awarded_marks != null
+        ? Number(turn.student_awarded_marks)
+        : Number(turn.awarded_marks ?? 0);
+
+      // Compute exact elapsed_seconds for 1-mark ≈ 1-minute pacing check
+      let elapsedSec: number | null = turn.elapsed_seconds != null ? Number(turn.elapsed_seconds) : null;
+      if (elapsedSec === null && turn.stem_id) {
+        const { data: firstStemTurn } = await service
+          .from("turns")
+          .select("created_at")
+          .eq("session_id", sessionId)
+          .eq("stem_id", turn.stem_id)
+          .order("turn_index", { ascending: true })
+          .limit(1)
+          .maybeSingle();
+        if (firstStemTurn?.created_at && turn.created_at) {
+          const diff = Math.round((Date.parse(turn.created_at) - Date.parse(firstStemTurn.created_at)) / 1000);
+          if (Number.isFinite(diff) && diff >= 0) elapsedSec = diff;
+        }
+      }
+
+      const expectedSec = maxMarks * 60; // 1 mark ≈ 1 minute of work
+      const highScoreRatio = clampedStudentMarks / maxMarks;
+      // Flag a stem as rapid high score when student claims >= 75% marks in < 45% of expected 1-min/mark time (min 20s)
+      const rapidThresholdSec = Math.max(20, Math.round(expectedSec * 0.45));
+      const isRapidHighScore = Boolean(
+        highScoreRatio >= 0.75 &&
+          elapsedSec !== null &&
+          elapsedSec < rapidThresholdSec,
+      );
+
+      // Check how many distinct stems in the past 60 minutes were rapid high scores (multiple quick high scores -> teacher flag)
+      let rapidStreakFlagged = false;
+      if (isRapidHighScore) {
+        const oneHourAgoIso = new Date(nowMs - 60 * 60 * 1000).toISOString();
+        const { data: recentRapid } = await service
+          .from("mark_adjustments")
+          .select("stem_id")
+          .eq("user_id", userId)
+          .eq("is_rapid_high_score", true)
+          .gte("created_at", oneHourAgoIso);
+        const rapidStems = new Set<string>(
+          ((recentRapid || []) as { stem_id: string }[]).map((r) => r.stem_id),
+        );
+        if (turn.stem_id) rapidStems.add(turn.stem_id);
+        rapidStreakFlagged = rapidStems.size >= 2;
+      }
+
+      const partRes = turn.part_id
+        ? await service
+            .from("question_parts")
+            .select("topic_id, difficulty")
+            .eq("id", turn.part_id)
+            .maybeSingle()
+        : { data: null };
+      const topicId: string | null = partRes?.data?.topic_id ?? null;
+      const difficulty = partRes?.data?.difficulty ? Number(partRes.data.difficulty) : 3;
+
+      const editedAtIso = new Date(nowMs).toISOString();
+      const [updTurnRes, adjRes, masteryAdj] = await Promise.all([
+        service
+          .from("turns")
+          .update({
+            ai_awarded_marks: aiMarks,
+            ai_marks_breakdown: aiBreakdown,
+            student_awarded_marks: clampedStudentMarks,
+            student_marks_breakdown: incomingBreakdown,
+            awarded_marks: clampedStudentMarks, // Student's mark scheme is the master copy
+            marks_breakdown: incomingBreakdown,
+            student_mark_note: rawNote,
+            student_edited_at: editedAtIso,
+            elapsed_seconds: elapsedSec,
+          })
+          .eq("id", turnId)
+          .select("*")
+          .single(),
+        service.from("mark_adjustments").insert({
+          user_id: userId,
+          session_id: sessionId,
+          turn_id: turnId,
+          stem_id: turn.stem_id,
+          topic_id: topicId,
+          paper: session.paper,
+          ai_marks: aiMarks,
+          student_marks: clampedStudentMarks,
+          max_marks: maxMarks,
+          delta_marks: clampedStudentMarks - aiMarks,
+          elapsed_seconds: elapsedSec,
+          expected_seconds: expectedSec,
+          is_rapid_high_score: isRapidHighScore,
+          rapid_streak_flagged: rapidStreakFlagged,
+          student_note: rawNote,
+        }),
+        topicId
+          ? applyStudentMarkAdjustment(service, {
+              userId,
+              topicId,
+              previousMarks: previousMasterMarks,
+              newMarks: clampedStudentMarks,
+              maxMarks,
+              difficulty,
+            })
+          : Promise.resolve(null),
+      ]);
+
+      if (updTurnRes.error) {
+        return jsonResponse({ error: `Failed to save edited marks: ${updTurnRes.error.message}` }, 500);
+      }
+      if (adjRes.error) {
+        console.error("Failed to insert mark_adjustments:", adjRes.error.message);
+      }
+
+      return jsonResponse({
+        ok: true,
+        turn: updTurnRes.data,
+        ai_marks: aiMarks,
+        student_marks: clampedStudentMarks,
+        max_marks: maxMarks,
+        mastery_adjustment: masteryAdj,
+      });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 4: next_question (Intelligent mastery/error-driven question routing
+    // + student topic preference & occasional difficulty calibration)
     // ------------------------------------------------------------------------
     if (action === "next_question") {
       const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      const rawPref = typeof body.topic_preference === "string" ? body.topic_preference.trim() : "system";
+      const topicPreference: "system" | "same_topic" = rawPref === "same_topic" ? "same_topic" : "system";
+      const rawDiffFb = typeof body.difficulty_feedback === "string" ? body.difficulty_feedback.trim() : "";
+      const difficultyFeedback: "too_easy" | "just_right" | "too_hard" | null =
+        rawDiffFb === "too_easy" || rawDiffFb === "just_right" || rawDiffFb === "too_hard"
+          ? rawDiffFb
+          : null;
       if (!sessionId) {
         return jsonResponse({ error: "session_id is required" }, 400);
       }
@@ -2341,7 +2575,12 @@ Deno.serve(async (req: Request) => {
         ? "hinted"
         : "unaided";
 
-      const targetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
+      const baseTargetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
+      const targetDifficulty = difficultyFeedback === "too_hard"
+        ? Math.max(1, baseTargetDifficulty - 1)
+        : difficultyFeedback === "too_easy"
+        ? Math.min(5, baseTargetDifficulty + 1)
+        : baseTargetDifficulty;
 
       const topicNameById = new Map<string, string>();
       for (const t of topicsList) topicNameById.set(t.id, t.name);
@@ -2566,22 +2805,50 @@ Deno.serve(async (req: Request) => {
       }
 
       const struggled =
+        difficultyFeedback === "too_hard" ||
         stemPerf === "taught" ||
         (lastStemMarksMax > 0 && lastStemMarksEarned / lastStemMarksMax < 0.5);
+      const wantsHarder = difficultyFeedback === "too_easy";
 
       let chosenStem: ActiveStemInfo | null = null;
       let chosenPart: PartInfo | null = null;
       let chosenStrategy: "easy_win" | "retry_similar" | "transfer_harder" | "switch_weak_topic" =
-        mustSwitchTopic
+        topicPreference === "same_topic"
+          ? (wantsHarder ? "transfer_harder" : struggled ? "easy_win" : "retry_similar")
+          : mustSwitchTopic
           ? (struggled ? "easy_win" : "switch_weak_topic")
           : struggled
           ? "easy_win"
-          : stemPerf === "unaided"
+          : wantsHarder || stemPerf === "unaided"
           ? "transfer_harder"
           : "switch_weak_topic";
       let reasonForStudent = "";
 
-      if (activeMode === "deepseek" && shortlist.length > 0) {
+      // If student explicitly chose "Stick with Same Topic", honor their choice directly!
+      if (topicPreference === "same_topic" && prevTopicId) {
+        const explicitSamePool = rawCandidates
+          .filter((c) => c.topic_id === prevTopicId)
+          .sort((a, b) => {
+            if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
+            const dDiff = Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty);
+            if (dDiff !== 0) return dDiff;
+            if (a.matches_weak_subskill !== b.matches_weak_subskill) return a.matches_weak_subskill ? -1 : 1;
+            return modernPref(a, b);
+          });
+        const pickedSame = explicitSamePool[0];
+        if (pickedSame) {
+          chosenStem = allStems.find((s) => s.id === pickedSame.stem_id) ?? null;
+          chosenPart = firstPartByStem.get(pickedSame.stem_id) ?? null;
+          const tName = topicNameById.get(prevTopicId) ?? prevTopicId;
+          reasonForStudent = difficultyFeedback === "too_hard"
+            ? `Staying on ${tName} with a gentler question to build confidence.`
+            : difficultyFeedback === "too_easy"
+            ? `Staying on ${tName} and stepping up the challenge.`
+            : `Staying on ${tName} as you chose.`;
+        }
+      }
+
+      if (!chosenStem && activeMode === "deepseek" && shortlist.length > 0) {
         try {
           const llmChoice = await chooseNextQuestionWithDeepSeek({
             service,
@@ -2589,7 +2856,14 @@ Deno.serve(async (req: Request) => {
             userId,
             sessionId: session.id,
             paper: session.paper,
-            tutorNote: typedProfile.tutor_note || "",
+            tutorNote: [
+              typedProfile.tutor_note || "",
+              difficultyFeedback === "too_hard"
+                ? "STUDENT DIFFICULTY FEEDBACK: Student rated the last question TOO HARD — strongly prefer a Band 1-2 easy-win question."
+                : difficultyFeedback === "too_easy"
+                ? "STUDENT DIFFICULTY FEEDBACK: Student rated the last question TOO EASY — step up to a Band 4-5 challenging question."
+                : "",
+            ].filter(Boolean).join(" "),
             lastStemSummary: {
               source_ref: prevSourceRef,
               topic_id: prevTopicId,

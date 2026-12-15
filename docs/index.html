@@ -438,6 +438,45 @@
     </div>
   </div>
 
+  <!-- Next Question Choice & Occasional Difficulty Dialogue -->
+  <div
+    id="next-question-overlay"
+    class="onboarding-overlay hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="next-q-title"
+  >
+    <div class="next-q-modal">
+      <div class="onboarding-kicker">Next Question</div>
+      <h2 id="next-q-title">How would you like to continue?</h2>
+      <p id="next-q-subtitle" class="next-q-sub"></p>
+
+      <div id="next-q-diff-box" class="next-q-diff-box hidden">
+        <div id="next-q-diff-label" class="next-q-diff-label">How did that difficulty feel?</div>
+        <div class="next-q-diff-pills" role="radiogroup" aria-label="Difficulty feedback">
+          <button class="next-q-diff-pill" type="button" data-diff="too_hard">Too hard — ease up</button>
+          <button class="next-q-diff-pill selected" type="button" data-diff="just_right">Just right</button>
+          <button class="next-q-diff-pill" type="button" data-diff="too_easy">Too easy — step it up</button>
+        </div>
+      </div>
+
+      <div class="next-q-choice-grid">
+        <button id="next-q-system-btn" class="next-q-choice-card primary" type="button">
+          <strong>Let Tutor Decide (Recommended)</strong>
+          <span>Chooses the best topic for your learner profile &amp; broad exam coverage.</span>
+        </button>
+        <button id="next-q-same-btn" class="next-q-choice-card" type="button">
+          <strong id="next-q-same-title">Stick with Same Topic</strong>
+          <span>Try another past-paper question on this same topic right away.</span>
+        </button>
+      </div>
+
+      <div class="next-q-footer">
+        <button id="next-q-cancel-btn" class="btn-ghost" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Full-resolution question PNG lightbox -->
   <div id="lightbox" class="lightbox hidden" role="dialog" aria-label="Question image zoom">
     <img id="lightbox-img" alt="Zoomed past-paper question" />

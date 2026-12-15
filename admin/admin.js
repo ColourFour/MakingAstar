@@ -14,6 +14,7 @@
     topics: [],
     flaggedTurns: [],
     questionFlags: [],
+    markAdjustments: [],
     tutorQuestions: [],
     budget: null,
     stems: [],
@@ -47,6 +48,9 @@
 
     flagsTbody: document.getElementById("flags-tbody"),
     qflagsTbody: document.getElementById("qflags-tbody"),
+    selfmarksFilter: document.getElementById("selfmarks-filter"),
+    selfmarksFlagBanner: document.getElementById("selfmarks-flag-banner"),
+    selfmarksTbody: document.getElementById("selfmarks-tbody"),
     tutorPaperFilter: document.getElementById("tutor-paper-filter"),
     tutorTopicSummary: document.getElementById("tutor-topic-summary"),
     tutorTbody: document.getElementById("tutor-tbody"),
@@ -141,12 +145,13 @@
 
   async function loadAllData() {
     showNotice("");
-    const [profRes, topicsRes, flagsRes, qflagsRes, tutorQRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
+    const [profRes, topicsRes, flagsRes, qflagsRes, markAdjRes, tutorQRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes] =
       await Promise.all([
         sb.from("profiles").select("*").order("username", { ascending: true }),
         sb.from("topics").select("*").order("paper", { ascending: true }).order("sort_order", { ascending: true }),
         sb.from("turns").select("*").eq("is_flagged", true).neq("verdict", "system").order("created_at", { ascending: false }).limit(200),
         sb.from("question_flags").select("*").order("created_at", { ascending: false }).limit(200),
+        sb.from("mark_adjustments").select("*").order("created_at", { ascending: false }).limit(300),
         sb.from("tutor_questions").select("*").order("created_at", { ascending: false }).limit(300),
         sb.from("tutor_budget").select("*").eq("id", true).maybeSingle(),
         fetchAllPages(() => sb.from("question_stems").select("id, paper, source_ref, total_marks, active, question_image_url").order("id", { ascending: true })),
@@ -155,7 +160,7 @@
         sb.from("turns").select("prompt_tokens, completion_tokens, leak_detected").neq("verdict", "system").limit(2000),
       ]);
 
-    const firstErr = [profRes, topicsRes, flagsRes, qflagsRes, tutorQRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes]
+    const firstErr = [profRes, topicsRes, flagsRes, qflagsRes, markAdjRes, tutorQRes, budgetRes, stemsRes, partsRes, secretsRes, teleRes]
       .find((r) => r.error)?.error;
     if (firstErr) {
       showNotice(`Query error: ${firstErr.message}`);
@@ -166,6 +171,7 @@
     state.topics = topicsRes.data || [];
     state.flaggedTurns = flagsRes.data || [];
     state.questionFlags = qflagsRes.data || [];
+    state.markAdjustments = markAdjRes.data || [];
     state.tutorQuestions = tutorQRes.data || [];
     state.budget = budgetRes.data || null;
     const allStems = stemsRes.data || [];
@@ -192,6 +198,7 @@
     renderKPIs();
     renderFlags();
     renderQuestionFlags();
+    renderMarkAdjustments();
     renderTutorQuestions();
     renderStudents();
     renderBudget();
@@ -298,6 +305,86 @@
     els.qflagsTbody.querySelectorAll("[data-deactivate-stem]").forEach((btn) => {
       btn.addEventListener("click", () => reviewFlaggedStem(btn.getAttribute("data-deactivate-stem"), false));
     });
+  }
+
+  function formatDurationShort(sec) {
+    if (sec == null || !Number.isFinite(Number(sec))) return "—";
+    const s = Math.max(0, Math.round(Number(sec)));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return rem ? `${m}m ${rem}s` : `${m}m`;
+  }
+
+  function renderMarkAdjustments() {
+    if (!els.selfmarksTbody || !els.selfmarksFlagBanner) return;
+    const filter = els.selfmarksFilter ? els.selfmarksFilter.value : "ALL";
+    const profileById = new Map(state.profiles.map((p) => [p.id, p]));
+    const topicById = new Map(state.topics.map((t) => [t.id, t]));
+
+    // Highlight students with rapid high-score streaks
+    const flaggedByUser = new Map();
+    for (const a of state.markAdjustments) {
+      if (a.rapid_streak_flagged) {
+        flaggedByUser.set(a.user_id, (flaggedByUser.get(a.user_id) || 0) + 1);
+      }
+    }
+    if (flaggedByUser.size === 0) {
+      els.selfmarksFlagBanner.innerHTML = `<span class="faint">No rapid high-score streaks flagged.</span>`;
+    } else {
+      els.selfmarksFlagBanner.innerHTML = [...flaggedByUser.entries()]
+        .map(([uid, cnt]) => {
+          const prof = profileById.get(uid);
+          return `<span class="pill danger">⚑ Rapid High-Score Streak: ${esc(formatStudentLabel(prof))} (${cnt}x)</span>`;
+        })
+        .join("");
+    }
+
+    const rows = state.markAdjustments.filter((a) => filter === "ALL" || a.rapid_streak_flagged || a.is_rapid_high_score);
+    if (!rows.length) {
+      els.selfmarksTbody.innerHTML = `<tr><td colspan="7" class="muted">No self-mark edits recorded yet.</td></tr>`;
+      return;
+    }
+
+    els.selfmarksTbody.innerHTML = rows
+      .map((a) => {
+        const prof = profileById.get(a.user_id);
+        const stem = state.allStemsById.get(a.stem_id);
+        const topic = topicById.get(a.topic_id);
+        const deltaStr = a.delta_marks > 0 ? `+${a.delta_marks}` : `${a.delta_marks}`;
+        const deltaCls = a.delta_marks > 0 ? "warn" : a.delta_marks < 0 ? "accent" : "good";
+        const statusPill = a.rapid_streak_flagged
+          ? `<span class="pill danger">⚑ Rapid High-Score Streak</span>`
+          : a.is_rapid_high_score
+          ? `<span class="pill warn">Fast High Score</span>`
+          : `<span class="pill good">Normal Pace</span>`;
+        return `
+          <tr>
+            <td class="mono">${esc(formatDateTime(a.created_at))}</td>
+            <td>${esc(formatStudentLabel(prof))}</td>
+            <td>
+              <div class="mono">${esc(stem?.source_ref || a.stem_id)}</div>
+              <div class="faint">${esc(topic?.name || a.topic_id || "")}</div>
+            </td>
+            <td>
+              <strong>Master: ${a.student_marks}/${a.max_marks}</strong>
+              <div class="faint">AI: ${a.ai_marks}/${a.max_marks} <span class="pill ${deltaCls}">${esc(deltaStr)}</span></div>
+            </td>
+            <td class="mono">
+              ${esc(formatDurationShort(a.elapsed_seconds))}
+              <div class="faint">expected ~${esc(formatDurationShort(a.expected_seconds))}</div>
+            </td>
+            <td>${statusPill}</td>
+            <td>
+              <div>${esc(a.student_note || "—")}</div>
+              <button class="btn sm" style="margin-top:4px;" data-inspect="${esc(a.user_id)}" type="button">Inspect</button>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    wireActionButtons(els.selfmarksTbody);
   }
 
   function renderTutorQuestions() {
@@ -731,6 +818,7 @@
     applyRosterStatus();
     renderFlags();
     renderQuestionFlags();
+    renderMarkAdjustments();
     renderTutorQuestions();
     renderStudents();
     if (state.selectedUserId) {
@@ -745,7 +833,7 @@
     btn.addEventListener("click", () => {
       const target = btn.getAttribute("data-tab");
       document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      ["flags", "qflags", "tutor", "students", "budget", "bank"].forEach((id) => {
+      ["flags", "qflags", "selfmarks", "tutor", "students", "budget", "bank"].forEach((id) => {
         const el = document.getElementById(`tab-${id}`);
         if (el) el.classList.toggle("hidden", id !== target);
       });
@@ -756,6 +844,9 @@
     els.clearAllCooldownsBtn.addEventListener("click", clearAllActiveCooldowns);
   }
 
+  if (els.selfmarksFilter) {
+    els.selfmarksFilter.addEventListener("change", renderMarkAdjustments);
+  }
   if (els.tutorPaperFilter) {
     els.tutorPaperFilter.addEventListener("change", renderTutorQuestions);
   }

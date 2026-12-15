@@ -233,3 +233,68 @@ export async function updateMasteryAndErrors(
     unsupervisedEvidenceCount: nextUnsupCnt,
   };
 }
+
+/**
+ * Re-align a student's tutor-writable mastery (`score` 0-10 and `unsupervised_score` 0-5)
+ * when the student edits their own mark scheme (making their score the master copy).
+ * Strictly never touches teacher-owned `supervised_*` columns.
+ */
+export async function applyStudentMarkAdjustment(
+  // deno-lint-ignore no-explicit-any
+  service: any,
+  input: {
+    userId: string;
+    topicId: string;
+    previousMarks: number;
+    newMarks: number;
+    maxMarks: number;
+    difficulty: number;
+  },
+): Promise<{ previousScore: number; newScore: number } | null> {
+  const maxM = Math.max(1, input.maxMarks);
+  const deltaRatio = (input.newMarks - input.previousMarks) / maxM;
+  if (Math.abs(deltaRatio) < 0.001) return null;
+
+  const { data: existing } = await service
+    .from("mastery")
+    .select("*")
+    .eq("user_id", input.userId)
+    .eq("topic_id", input.topicId)
+    .maybeSingle();
+
+  const prevScore = existing ? Number(existing.score) : 5.0;
+  const diffScale = 0.75 + (Math.min(5, Math.max(1, input.difficulty)) - 1) * 0.125;
+  const newScore = clampScore(prevScore + deltaRatio * 0.9 * diffScale);
+
+  const obs05 = clampScore05(1.0 + (Math.min(maxM, Math.max(0, input.newMarks)) / maxM) * 4.0);
+  const prevUnsupCnt = Number(existing?.unsupervised_evidence_count ?? 0);
+  const prevUnsupScore = existing?.unsupervised_score != null ? Number(existing.unsupervised_score) : null;
+  const weight = prevUnsupScore !== null ? Math.min(10, Math.max(1, prevUnsupCnt)) : 0;
+  const nextUnsupScore = prevUnsupScore !== null
+    ? clampScore05((prevUnsupScore * Math.max(0, weight - 1) + obs05) / Math.max(1, weight))
+    : obs05;
+  const nextUnsupDate = todayShanghaiDate();
+
+  if (existing) {
+    await service
+      .from("mastery")
+      .update({
+        score: newScore,
+        unsupervised_score: nextUnsupScore,
+        unsupervised_last_assessed: nextUnsupDate,
+      })
+      .eq("user_id", input.userId)
+      .eq("topic_id", input.topicId);
+  } else {
+    await service.from("mastery").insert({
+      user_id: input.userId,
+      topic_id: input.topicId,
+      score: newScore,
+      unsupervised_score: obs05,
+      unsupervised_evidence_count: 1,
+      unsupervised_last_assessed: nextUnsupDate,
+    });
+  }
+
+  return { previousScore: prevScore, newScore };
+}
