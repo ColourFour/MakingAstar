@@ -343,33 +343,22 @@
         </div>
 
         <div class="tutor-quick-bar" aria-label="Tutor help options">
-          <div class="tutor-quick-primary-row">
+          <div class="tutor-quick-row">
             <button
               class="tutor-quick-chip primary"
               type="button"
               data-kind="explain_concept"
               data-prompt="Explain this type of problem step by step, noting the mathematical concept behind each step."
             >
-              Explain step-by-step (concepts)
+              Explain step-by-step
             </button>
-            <button
-              id="tutor-more-options-btn"
-              class="tutor-more-toggle"
-              type="button"
-              aria-expanded="false"
-              title="Show more help options"
-            >
-              More options ▾
-            </button>
-          </div>
-          <div id="tutor-extra-chips" class="tutor-extra-chips hidden">
             <button
               class="tutor-quick-chip"
               type="button"
               data-kind="similar_example"
               data-prompt="Can you walk me through a similar example with different numbers, noting the concept at each step?"
             >
-              Show a similar example
+              Similar example
             </button>
             <button
               class="tutor-quick-chip"
@@ -377,7 +366,7 @@
               data-kind="how_to_start"
               data-prompt="How should I start a question like this without giving away the answer?"
             >
-              How do I start?
+              How to start?
             </button>
           </div>
         </div>
@@ -393,7 +382,7 @@
             placeholder="Ask about any concept or step..."
           ></textarea>
           <div class="tutor-drawer-form-footer">
-            <span class="tutor-drawer-hint">Tip: click any step above to ask for a deeper explanation or similar example.</span>
+            <span></span>
             <button id="tutor-drawer-send-btn" class="btn-primary tutor-drawer-send" type="submit">
               Ask
             </button>

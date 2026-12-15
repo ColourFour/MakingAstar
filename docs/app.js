@@ -3069,8 +3069,8 @@
     if (rows.length === 0 && !state.tutorSending) {
       partsHtml.push(`
         <div class="tutor-empty-card">
-          <strong>Start with a Step-by-Step Concept Breakdown</strong>
-          Click <em>Explain step-by-step (concepts)</em> above to see the general method with the concept behind each step (no spoilers, zero marks deducted). You can highlight any step to dig deeper, or open <em>More options</em> for a similar example.
+          <strong>Step-by-step concepts &amp; examples</strong>
+          Pick an option above or ask a question below. No marks deducted.
         </div>
       `);
     }
@@ -3081,7 +3081,7 @@
         <div class="tutor-bubble-student">${formatPlainToHtml(r.student_question)}</div>
         <div class="tutor-bubble-reply ${r.is_flagged ? "flagged" : ""}">
           ${bodyHtml}
-          <div class="tutor-bubble-meta">${r.is_flagged ? "Notice" : "Tutor · Click any step to highlight (No Marks)"}</div>
+          <div class="tutor-bubble-meta">${r.is_flagged ? "Notice" : "Tutor · No marks"}</div>
         </div>
       `);
     }
