@@ -142,10 +142,15 @@
       <div id="session-list" class="session-list"></div>
 
       <div class="sidebar-footer">
-        <div class="user-chip">
+        <button
+          id="open-profile-btn"
+          class="user-chip user-chip-btn"
+          type="button"
+          title="View your learner profile"
+        >
           <span id="user-display-label" class="user-chip-name">—</span>
-          <span id="user-status-sub" class="user-chip-sub">Ready</span>
-        </div>
+          <span id="user-status-sub" class="user-chip-sub">View profile ↗</span>
+        </button>
         <button id="signout-btn" class="btn-ghost" type="button">Sign out</button>
       </div>
     </aside>
@@ -473,6 +478,37 @@
 
       <div class="next-q-footer">
         <button id="next-q-cancel-btn" class="btn-ghost" type="button">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Student Learner Profile Page / Overlay (opened by clicking name in bottom-left) -->
+  <div
+    id="profile-overlay"
+    class="onboarding-overlay hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="profile-modal-name"
+  >
+    <div class="profile-modal">
+      <div class="profile-modal-header">
+        <div>
+          <div id="profile-modal-kicker" class="onboarding-kicker">Learner Profile · CAIE 9709</div>
+          <h2 id="profile-modal-name">—</h2>
+        </div>
+        <button id="profile-close-btn" class="icon-btn" type="button" aria-label="Close learner profile" title="Close">
+          ✕
+        </button>
+      </div>
+
+      <div id="profile-prediction-card" class="profile-prediction-card"></div>
+
+      <div class="profile-topics-section">
+        <div class="profile-topics-head">
+          <strong>Topic Mastery</strong>
+          <span class="faint-note">Score out of 10</span>
+        </div>
+        <div id="profile-topic-list" class="profile-topic-list"></div>
       </div>
     </div>
   </div>

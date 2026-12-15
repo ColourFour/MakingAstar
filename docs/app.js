@@ -278,6 +278,7 @@
     sidebarCoursePill: document.getElementById("sidebar-course-pill"),
     newSessionBtn: document.getElementById("new-session-btn"),
     sessionList: document.getElementById("session-list"),
+    openProfileBtn: document.getElementById("open-profile-btn"),
     userDisplayLabel: document.getElementById("user-display-label"),
     userStatusSub: document.getElementById("user-status-sub"),
     signoutBtn: document.getElementById("signout-btn"),
@@ -313,6 +314,13 @@
     nextQSameBtn: document.getElementById("next-q-same-btn"),
     nextQSameTitle: document.getElementById("next-q-same-title"),
     nextQCancelBtn: document.getElementById("next-q-cancel-btn"),
+
+    profileOverlay: document.getElementById("profile-overlay"),
+    profileModalKicker: document.getElementById("profile-modal-kicker"),
+    profileModalName: document.getElementById("profile-modal-name"),
+    profileCloseBtn: document.getElementById("profile-close-btn"),
+    profilePredictionCard: document.getElementById("profile-prediction-card"),
+    profileTopicList: document.getElementById("profile-topic-list"),
 
     composerForm: document.getElementById("composer-form"),
     composerLines: document.getElementById("composer-lines"),
@@ -658,7 +666,7 @@
       showBanner("warn", `Cooldown active — you can submit again in ${formatDuration(remainingSec)}.`);
       els.userStatusSub.textContent = `Cooldown ${formatDuration(remainingSec)}`;
     } else {
-      els.userStatusSub.textContent = state.profile?.role === "admin" ? "Admin" : "Ready";
+      els.userStatusSub.textContent = state.profile?.role === "admin" ? "Admin · Profile ↗" : "View profile ↗";
       if (state.activeWarningBanner) {
         const curText = els.statusBanner.querySelector(".status-banner-text")?.textContent;
         if (els.statusBanner.classList.contains("hidden") || curText !== state.activeWarningBanner.text) {
@@ -2586,7 +2594,9 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (els.nextQOverlay && !els.nextQOverlay.classList.contains("hidden")) {
+      if (els.profileOverlay && !els.profileOverlay.classList.contains("hidden")) {
+        closeLearnerProfileModal();
+      } else if (els.nextQOverlay && !els.nextQOverlay.classList.contains("hidden")) {
         closeNextQuestionDialog();
       } else if (els.welcomeIntroOverlay && !els.welcomeIntroOverlay.classList.contains("hidden")) {
         dismissWelcomeIntro();
@@ -2882,6 +2892,171 @@
         e.preventDefault();
         submitAskTutor(els.tutorDrawerInput.value, "custom");
       }
+    });
+  }
+
+  /* ---------- Student Learner Profile Page ---------- */
+
+  function formatConfidenceLabel(rawConf) {
+    if (!rawConf) return { label: "Early Estimate", cls: "accent" };
+    const norm = String(rawConf).trim().toLowerCase();
+    if (norm === "high") return { label: "High", cls: "good" };
+    if (norm === "medium-high" || norm === "med-high") return { label: "Medium-High", cls: "good" };
+    if (norm === "medium") return { label: "Medium", cls: "accent" };
+    if (norm === "low") return { label: "Low", cls: "warn" };
+    return { label: String(rawConf), cls: "accent" };
+  }
+
+  function closeLearnerProfileModal() {
+    if (els.profileOverlay) els.profileOverlay.classList.add("hidden");
+  }
+
+  async function openLearnerProfileModal() {
+    if (!els.profileOverlay || !state.authUser || !state.profile) return;
+
+    const displayName = (state.profile.display_label || state.profile.username || "Student").trim();
+    const paper = state.activePaper || (state.profile.course === "P3" ? "P3" : "P1");
+    const paperLabel = paper === "P3" ? "Paper 3 (A2 Pure)" : "Paper 1 (AS Pure)";
+
+    if (els.profileModalKicker) {
+      els.profileModalKicker.textContent = `Learner Profile · CAIE 9709 ${paperLabel}`;
+    }
+    if (els.profileModalName) {
+      els.profileModalName.textContent = displayName;
+    }
+    if (els.profilePredictionCard) {
+      els.profilePredictionCard.innerHTML = `<div class="faint-note">Loading your latest profile…</div>`;
+    }
+    if (els.profileTopicList) {
+      els.profileTopicList.innerHTML = "";
+    }
+    els.profileOverlay.classList.remove("hidden");
+
+    const [profRes, mastRes] = await Promise.all([
+      supabaseClient
+        .from("profiles")
+        .select("display_label, course, predictions")
+        .eq("id", state.authUser.id)
+        .maybeSingle(),
+      supabaseClient
+        .from("mastery")
+        .select("topic_id, score, self_rating, supervised_score, unsupervised_score, total_attempts")
+        .eq("user_id", state.authUser.id),
+    ]);
+
+    if (profRes?.data) {
+      state.profile = { ...state.profile, ...profRes.data };
+    }
+
+    const masteryByTopic = new Map();
+    for (const row of mastRes?.data || []) {
+      masteryByTopic.set(row.topic_id, row);
+    }
+
+    const topicsForPaper = state.topics || [];
+    const scoredValues = [];
+
+    const topicRowsHtml = topicsForPaper
+      .map((t) => {
+        const m = masteryByTopic.get(t.id);
+        let scoreVal = null;
+        if (m && m.score != null && Number.isFinite(Number(m.score))) {
+          scoreVal = Math.min(10, Math.max(0, Number(m.score)));
+        } else if (m && m.self_rating != null && Number.isFinite(Number(m.self_rating))) {
+          scoreVal = Math.min(10, Math.max(0, Number(m.self_rating)));
+        }
+        if (scoreVal !== null) scoredValues.push(scoreVal);
+
+        const pct = scoreVal !== null ? Math.round((scoreVal / 10) * 100) : 0;
+        const barCls = scoreVal === null ? "mid" : scoreVal >= 7.5 ? "high" : scoreVal >= 5 ? "mid" : "low";
+        const scoreText = scoreVal !== null ? `${scoreVal.toFixed(1)}` : "—";
+
+        return `
+          <div class="profile-topic-row">
+            <div class="profile-topic-name">
+              <span class="profile-topic-code">${escapeHtml(t.code)}</span>
+              <span>${escapeHtml(t.name)}</span>
+            </div>
+            <div class="profile-bar-track" aria-hidden="true">
+              <div class="profile-bar-fill ${barCls}" style="width: ${pct}%;"></div>
+            </div>
+            <div class="profile-topic-score">${scoreText} <span class="faint-note">/ 10</span></div>
+          </div>
+        `;
+      })
+      .join("");
+
+    if (els.profileTopicList) {
+      els.profileTopicList.innerHTML =
+        topicRowsHtml || `<div class="faint-note">No syllabus topics loaded yet.</div>`;
+    }
+
+    // Render Predicted Score + Confidence card
+    const preds = state.profile?.predictions && typeof state.profile.predictions === "object"
+      ? state.profile.predictions
+      : {};
+    const latestPred = preds[paper]?.latest || null;
+
+    if (els.profilePredictionCard) {
+      if (latestPred && latestPred.predicted_raw != null) {
+        const rawNum = Number(latestPred.predicted_raw);
+        const maxNum = Number(latestPred.max || 75);
+        const roundedRaw = Number.isInteger(rawNum) ? String(rawNum) : rawNum.toFixed(1);
+        const bandText =
+          Array.isArray(latestPred.band) && latestPred.band.length === 2
+            ? `Expected band: ${latestPred.band[0]}–${latestPred.band[1]} / ${maxNum}`
+            : "";
+        const conf = formatConfidenceLabel(latestPred.confidence);
+        els.profilePredictionCard.innerHTML = `
+          <div>
+            <div class="profile-pred-label">Predicted ${escapeHtml(paper)} Exam Score</div>
+            <div class="profile-pred-score">${escapeHtml(roundedRaw)} <span>/ ${escapeHtml(maxNum)}</span></div>
+            ${bandText ? `<div class="profile-pred-range">${escapeHtml(bandText)}</div>` : ""}
+          </div>
+          <div class="profile-pred-conf">
+            <span class="profile-pred-conf-label">Confidence</span>
+            <span class="pill ${conf.cls}">${escapeHtml(conf.label)}</span>
+          </div>
+        `;
+      } else if (scoredValues.length > 0) {
+        const avg10 = scoredValues.reduce((a, b) => a + b, 0) / scoredValues.length;
+        const estRaw = (Math.round((avg10 / 10) * 75 * 2) / 2).toFixed(1).replace(/\.0$/, "");
+        els.profilePredictionCard.innerHTML = `
+          <div>
+            <div class="profile-pred-label">Estimated ${escapeHtml(paper)} Score</div>
+            <div class="profile-pred-score">${escapeHtml(estRaw)} <span>/ 75</span></div>
+            <div class="profile-pred-range">Based on your current topic mastery across ${scoredValues.length} topics</div>
+          </div>
+          <div class="profile-pred-conf">
+            <span class="profile-pred-conf-label">Confidence</span>
+            <span class="pill accent">Early Estimate</span>
+          </div>
+        `;
+      } else {
+        els.profilePredictionCard.innerHTML = `
+          <div>
+            <div class="profile-pred-label">Predicted ${escapeHtml(paper)} Exam Score</div>
+            <div class="profile-pred-score">— <span>/ 75</span></div>
+            <div class="profile-pred-range">Complete a few practice questions to build your estimate.</div>
+          </div>
+          <div class="profile-pred-conf">
+            <span class="profile-pred-conf-label">Confidence</span>
+            <span class="pill warn">Building</span>
+          </div>
+        `;
+      }
+    }
+  }
+
+  if (els.openProfileBtn) {
+    els.openProfileBtn.addEventListener("click", openLearnerProfileModal);
+  }
+  if (els.profileCloseBtn) {
+    els.profileCloseBtn.addEventListener("click", closeLearnerProfileModal);
+  }
+  if (els.profileOverlay) {
+    els.profileOverlay.addEventListener("click", (e) => {
+      if (e.target === els.profileOverlay) closeLearnerProfileModal();
     });
   }
 

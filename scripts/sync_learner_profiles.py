@@ -222,7 +222,7 @@ def run_pull(
 
     existing_reserved = {r["stem_id"] for r in sb.select_all("reserved_test_stems", "stem_id")}
 
-    tutor_note_updates: list[tuple[str, str]] = []
+    tutor_note_updates: list[tuple[str, str, dict[str, Any]]] = []
     seen_rows: list[dict[str, Any]] = []
     mastery_rows: list[dict[str, Any]] = []
     error_rows: list[dict[str, Any]] = []
@@ -237,7 +237,12 @@ def run_pull(
             continue
 
         note = str(s.get("tutor_note") or "").strip()
-        tutor_note_updates.append((uid, note))
+        raw_preds = s.get("predictions") if isinstance(s.get("predictions"), dict) else {}
+        clean_preds: dict[str, Any] = {}
+        for paper_key, p_obj in raw_preds.items():
+            if isinstance(p_obj, dict) and isinstance(p_obj.get("latest"), dict):
+                clean_preds[str(paper_key).upper()] = {"latest": p_obj["latest"]}
+        tutor_note_updates.append((uid, note, clean_preds))
 
         for stem_id in s.get("seen_stem_ids") or []:
             sid = str(stem_id).strip()
@@ -364,9 +369,9 @@ def run_pull(
     for sid in to_del_reserved:
         sb.delete("reserved_test_stems", f"stem_id=eq.{urllib.parse.quote(sid)}")
 
-    # Update profiles.tutor_note
-    for uid, note in tutor_note_updates:
-        sb.patch("profiles", f"id=eq.{uid}", {"tutor_note": note})
+    # Update profiles.tutor_note & teacher-owned profiles.predictions
+    for uid, note, preds in tutor_note_updates:
+        sb.patch("profiles", f"id=eq.{uid}", {"tutor_note": note, "predictions": preds})
 
     # Upsert student_seen_stems (ignore duplicates so existing 'tutor' source is preserved)
     sb.upsert_chunks("student_seen_stems", "user_id,stem_id", seen_rows, ignore_duplicates=True)
