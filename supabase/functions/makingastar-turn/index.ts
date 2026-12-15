@@ -88,6 +88,11 @@ interface SessionRow {
   prior_part_context: PriorPartContextItem[];
   state_summary: string;
   summary_markdown: string | null;
+  study_mode?: "adaptive" | "topic_drill" | "retry_missed";
+  focus_topic_id?: string | null;
+  timer_running?: boolean;
+  timer_started_at?: string | null;
+  elapsed_active_seconds?: number;
 }
 
 interface ActiveStemInfo {
@@ -310,6 +315,8 @@ async function pickNextStemForStudent(
     recentTopicCounts?: Map<string, number>;
     targetDifficulty?: number | null;
     preferEasyWin?: boolean;
+    onlyTopicId?: string | null;
+    preferStemIds?: Set<string>;
   },
 ) {
   const [loadedBank, recentSessRes, masteryRes, reservedRes, openFlagsRes, seenRes] = await Promise.all([
@@ -353,6 +360,8 @@ async function pickNextStemForStudent(
   const excludeIds = options?.excludeStemIds ?? new Set<string>();
   const targetDiffOverride = options?.targetDifficulty ?? null;
   const preferEasyWin = Boolean(options?.preferEasyWin);
+  const onlyTopicId = options?.onlyTopicId ?? null;
+  const preferStemIds = options?.preferStemIds ?? null;
 
   // Enforce max 2 consecutive questions from the same topic across sessions as well
   const avoidTopicIds = new Set<string>(options?.avoidTopicIds ?? []);
@@ -374,7 +383,13 @@ async function pickNextStemForStudent(
     masteryMap.set(row.topic_id, row);
   }
 
-  const eligible = stems.filter((s) => firstPartByStem.has(s.id) && !blockedIds.has(s.id));
+  let eligible = stems.filter((s) => firstPartByStem.has(s.id) && !blockedIds.has(s.id));
+  if (onlyTopicId) {
+    const topicFiltered = eligible.filter((s) => firstPartByStem.get(s.id)?.topic_id === onlyTopicId);
+    if (topicFiltered.length > 0) {
+      eligible = topicFiltered;
+    }
+  }
   if (eligible.length === 0) {
     throw new Error(`No unreserved active ${paper} stems with part 1 available.`);
   }
@@ -396,6 +411,13 @@ async function pickNextStemForStudent(
     const aExcl = excludeIds.has(a.id) ? 1 : 0;
     const bExcl = excludeIds.has(b.id) ? 1 : 0;
     if (aExcl !== bExcl) return aExcl - bExcl;
+
+    // For Retry Missed Questions mode, prioritize previously missed stems BEFORE penalizing usedIds
+    if (preferStemIds && preferStemIds.size > 0) {
+      const aMissed = preferStemIds.has(a.id) ? 0 : 1;
+      const bMissed = preferStemIds.has(b.id) ? 0 : 1;
+      if (aMissed !== bMissed) return aMissed - bMissed;
+    }
 
     const aUsed = usedIds.has(a.id) ? 1 : 0;
     const bUsed = usedIds.has(b.id) ? 1 : 0;
@@ -687,6 +709,83 @@ async function flagAndAdvanceToNextQuestion(params: {
   });
 }
 
+const MAX_CONTINUOUS_TIMER_SLICE_SEC = 45 * 60; // Cap single un-paused stretch at 45 min
+
+function computeAccumulatedTimerSeconds(session: {
+  timer_running?: boolean;
+  timer_started_at?: string | null;
+  elapsed_active_seconds?: number;
+}, nowMs: number): number {
+  const base = Math.max(0, Number(session.elapsed_active_seconds ?? 0));
+  if (!session.timer_running || !session.timer_started_at) return base;
+  const startedMs = Date.parse(session.timer_started_at);
+  if (!Number.isFinite(startedMs) || startedMs > nowMs) return base;
+  const deltaSec = Math.min(MAX_CONTINUOUS_TIMER_SLICE_SEC, Math.max(0, Math.round((nowMs - startedMs) / 1000)));
+  return base + deltaSec;
+}
+
+// deno-lint-ignore no-explicit-any
+async function pauseOtherRunningSessions(service: any, userId: string, exceptSessionId: string | null, nowMs: number) {
+  let query = service
+    .from("sessions")
+    .select("id, timer_running, timer_started_at, elapsed_active_seconds")
+    .eq("user_id", userId)
+    .eq("timer_running", true);
+  if (exceptSessionId) {
+    query = query.neq("id", exceptSessionId);
+  }
+  const { data: runningRows } = await query;
+  if (!runningRows || runningRows.length === 0) return;
+  await Promise.all(
+    // deno-lint-ignore no-explicit-any
+    runningRows.map((row: any) =>
+      service
+        .from("sessions")
+        .update({
+          timer_running: false,
+          timer_started_at: null,
+          elapsed_active_seconds: computeAccumulatedTimerSeconds(row, nowMs),
+        })
+        .eq("id", row.id)
+    ),
+  );
+}
+
+// deno-lint-ignore no-explicit-any
+async function loadMissedStemIdsForStudent(service: any, userId: string, paper: "P1" | "P3"): Promise<Set<string>> {
+  const [turnsRes, bank] = await Promise.all([
+    service
+      .from("turns")
+      .select("stem_id, verdict, stage_after, awarded_marks, max_marks")
+      .eq("user_id", userId)
+      .neq("verdict", "system")
+      .neq("verdict", "clarification")
+      .order("created_at", { ascending: true })
+      .limit(500),
+    loadActivePaperStemsWithFirstParts(service, paper),
+  ]);
+  const activePaperStems = new Set(bank.stems.map((s) => s.id));
+  const bestByStem = new Map<string, { ratio: number; taught: boolean }>();
+  for (const t of turnsRes.data || []) {
+    if (!t.stem_id || !activePaperStems.has(t.stem_id)) continue;
+    const maxM = Math.max(1, Number(t.max_marks ?? 1));
+    const earnedM = Math.max(0, Number(t.awarded_marks ?? 0));
+    const ratio = earnedM / maxM;
+    const prev = bestByStem.get(t.stem_id) ?? { ratio: 0, taught: false };
+    bestByStem.set(t.stem_id, {
+      ratio: Math.max(prev.ratio, ratio),
+      taught: prev.taught || t.stage_after === "teach",
+    });
+  }
+  const missed = new Set<string>();
+  for (const [sid, info] of bestByStem.entries()) {
+    if (info.ratio < 0.6 || (info.taught && info.ratio < 0.85)) {
+      missed.add(sid);
+    }
+  }
+  return missed;
+}
+
 // deno-lint-ignore no-explicit-any
 async function createNewSessionWithOpeningTurn(
   // deno-lint-ignore no-explicit-any
@@ -694,10 +793,31 @@ async function createNewSessionWithOpeningTurn(
   profile: ProfileRow,
   paper: "P1" | "P3",
   isDiagnostic: boolean,
+  options?: {
+    studyMode?: "adaptive" | "topic_drill" | "retry_missed";
+    focusTopicId?: string | null;
+  },
 ) {
-  // Open every session with an approachable ("easy win") entry question on their top gap topic
-  const [picked, lastSessionRes, topicsList] = await Promise.all([
-    pickNextStemForStudent(service, profile.id, paper, { preferEasyWin: true }),
+  const studyMode: "adaptive" | "topic_drill" | "retry_missed" =
+    options?.studyMode === "topic_drill" || options?.studyMode === "retry_missed"
+      ? options.studyMode
+      : "adaptive";
+  const focusTopicId = studyMode === "topic_drill" && options?.focusTopicId ? options.focusTopicId : null;
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  const missedStemIds = studyMode === "retry_missed"
+    ? await loadMissedStemIdsForStudent(service, profile.id, paper)
+    : undefined;
+
+  // Pause any currently live session so only the new session has the green live dot
+  const [, picked, lastSessionRes, topicsList] = await Promise.all([
+    pauseOtherRunningSessions(service, profile.id, null, nowMs),
+    pickNextStemForStudent(service, profile.id, paper, {
+      preferEasyWin: studyMode !== "retry_missed",
+      onlyTopicId: focusTopicId,
+      preferStemIds: missedStemIds,
+    }),
     service
       .from("sessions")
       .select("session_number")
@@ -729,7 +849,13 @@ async function createNewSessionWithOpeningTurn(
     firstPart.marks;
   const topicName = topicsList.find((t) => t.id === firstPart.topic_id)?.name ?? "";
 
-  const title = `${stem.source_ref}${topicName ? ` · ${topicName}` : ""}`;
+  const modeLabel =
+    studyMode === "topic_drill"
+      ? "Topic"
+      : studyMode === "retry_missed"
+      ? "Retry Missed"
+      : "Adaptive";
+  const title = `${modeLabel} · ${topicName || stem.source_ref}`;
 
   const { data: session, error: sessErr } = await service
     .from("sessions")
@@ -739,22 +865,37 @@ async function createNewSessionWithOpeningTurn(
       paper,
       session_number: nextNum,
       is_diagnostic: isDiagnostic,
+      study_mode: studyMode,
+      focus_topic_id: focusTopicId,
+      timer_running: true,
+      timer_started_at: nowIso,
+      elapsed_active_seconds: 0,
       stage: "attempt",
       current_stem_id: stem.id,
       current_part_id: firstPart.id,
       hint_level: 0,
       attempts_on_part: 0,
       prior_part_context: [],
-      state_summary: `Paper ${paper}, Stem ${stem.source_ref} (${totalStemMarks} marks, ${stemParts.length} part${stemParts.length === 1 ? "" : "s"}).`,
+      state_summary: `Paper ${paper} (${modeLabel}), Stem ${stem.source_ref} (${totalStemMarks} marks, ${stemParts.length} part${stemParts.length === 1 ? "" : "s"}).`,
     })
     .select("*")
     .single();
 
   if (sessErr) throw new Error(`Failed to create session: ${sessErr.message}`);
 
+  const openingReason =
+    studyMode === "retry_missed"
+      ? missedStemIds && missedStemIds.has(stem.id)
+        ? "Retry Missed mode — let's revisit a question you missed earlier and lock in the method."
+        : "No missed questions waiting yet — starting with a fresh confidence-building question!"
+      : studyMode === "topic_drill"
+      ? `Topic Practice mode — focusing on **${topicName || paper}**.`
+      : undefined;
+
   const openingReply = buildPngOnlyOpeningReply({
     topicName: topicName || `${paper} Practice`,
     parts: stemParts,
+    reasonForStudent: openingReason,
   });
 
   const { data: openingTurn, error: turnErr } = await service
@@ -972,7 +1113,7 @@ Deno.serve(async (req: Request) => {
     }
 
     // ------------------------------------------------------------------------
-    // Action 2: start_session (Subsequent sessions begin straight with a question)
+    // Action 2: start_session (Adaptive Practice, Pick a Topic, or Retry Missed)
     // ------------------------------------------------------------------------
     if (action === "start_session") {
       if (!typedProfile.onboarding_completed) {
@@ -984,7 +1125,20 @@ Deno.serve(async (req: Request) => {
           ? requestedPaper
           : typedProfile.course;
 
-      const created = await createNewSessionWithOpeningTurn(service, typedProfile, paper, false);
+      const rawStudyMode = typeof body.study_mode === "string" ? body.study_mode.trim() : "adaptive";
+      const studyMode: "adaptive" | "topic_drill" | "retry_missed" =
+        rawStudyMode === "topic_drill" || rawStudyMode === "retry_missed"
+          ? rawStudyMode
+          : "adaptive";
+      const focusTopicId =
+        studyMode === "topic_drill" && typeof body.focus_topic_id === "string" && body.focus_topic_id.trim()
+          ? body.focus_topic_id.trim()
+          : null;
+
+      const created = await createNewSessionWithOpeningTurn(service, typedProfile, paper, false, {
+        studyMode,
+        focusTopicId,
+      });
       return jsonResponse({
         ok: true,
         mode: activeMode,
@@ -995,6 +1149,65 @@ Deno.serve(async (req: Request) => {
         parts: created.parts,
         profile: typedProfile,
       });
+    }
+
+    // ------------------------------------------------------------------------
+    // Action 2b: toggle_session_timer (Stop/End session -> red dot; Resume -> green dot)
+    // ------------------------------------------------------------------------
+    if (action === "toggle_session_timer") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+      const wantRunning = Boolean(body.running);
+      if (!sessionId) {
+        return jsonResponse({ error: "session_id is required" }, 400);
+      }
+
+      const { data: sessionRow, error: sessErr } = await service
+        .from("sessions")
+        .select("*")
+        .eq("id", sessionId)
+        .eq("user_id", userId)
+        .maybeSingle();
+
+      if (sessErr || !sessionRow) {
+        return jsonResponse({ error: "Session not found" }, 404);
+      }
+
+      const session = sessionRow as SessionRow;
+      const nowIso = new Date(nowMs).toISOString();
+
+      if (wantRunning) {
+        await pauseOtherRunningSessions(service, userId, session.id, nowMs);
+        const alreadyRunning = Boolean(session.timer_running && session.timer_started_at);
+        const patch = alreadyRunning
+          ? { timer_running: true }
+          : {
+              timer_running: true,
+              timer_started_at: nowIso,
+              stage: session.stage === "completed" ? "summary" : session.stage,
+            };
+        const { data: updated, error: upErr } = await service
+          .from("sessions")
+          .update(patch)
+          .eq("id", session.id)
+          .select("*")
+          .single();
+        if (upErr) return jsonResponse({ error: upErr.message }, 500);
+        return jsonResponse({ ok: true, session: updated });
+      } else {
+        const totalElapsed = computeAccumulatedTimerSeconds(session, nowMs);
+        const { data: updated, error: upErr } = await service
+          .from("sessions")
+          .update({
+            timer_running: false,
+            timer_started_at: null,
+            elapsed_active_seconds: totalElapsed,
+          })
+          .eq("id", session.id)
+          .select("*")
+          .single();
+        if (upErr) return jsonResponse({ error: upErr.message }, 500);
+        return jsonResponse({ ok: true, session: updated });
+      }
     }
 
     // ------------------------------------------------------------------------
@@ -1549,6 +1762,10 @@ Deno.serve(async (req: Request) => {
         prior_part_context: priorContext,
         state_summary: updatedSummary,
       };
+      if (!session.timer_running) {
+        sessionPatch.timer_running = true;
+        sessionPatch.timer_started_at = new Date(nowMs).toISOString();
+      }
 
       const [upSessRes, insTurnRes] = await Promise.all([
         service
@@ -2824,10 +3041,17 @@ Deno.serve(async (req: Request) => {
           : "switch_weak_topic";
       let reasonForStudent = "";
 
-      // If student explicitly chose "Stick with Same Topic", honor their choice directly!
-      if (topicPreference === "same_topic" && prevTopicId) {
+      // If student explicitly chose "Stick with Same Topic" (or session is topic_drill and system mode), pick on that topic!
+      const effectiveTopicDrillId =
+        topicPreference === "same_topic"
+          ? prevTopicId
+          : session.study_mode === "topic_drill" && session.focus_topic_id
+          ? session.focus_topic_id
+          : null;
+
+      if (effectiveTopicDrillId) {
         const explicitSamePool = rawCandidates
-          .filter((c) => c.topic_id === prevTopicId)
+          .filter((c) => c.topic_id === effectiveTopicDrillId)
           .sort((a, b) => {
             if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
             const dDiff = Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty);
@@ -2839,12 +3063,23 @@ Deno.serve(async (req: Request) => {
         if (pickedSame) {
           chosenStem = allStems.find((s) => s.id === pickedSame.stem_id) ?? null;
           chosenPart = firstPartByStem.get(pickedSame.stem_id) ?? null;
-          const tName = topicNameById.get(prevTopicId) ?? prevTopicId;
+          const tName = topicNameById.get(effectiveTopicDrillId) ?? effectiveTopicDrillId;
           reasonForStudent = difficultyFeedback === "too_hard"
             ? `Staying on ${tName} with a gentler question to build confidence.`
             : difficultyFeedback === "too_easy"
             ? `Staying on ${tName} and stepping up the challenge.`
             : `Staying on ${tName} as you chose.`;
+        }
+      } else if (session.study_mode === "retry_missed") {
+        const missedSet = await loadMissedStemIdsForStudent(service, userId, session.paper);
+        const missedPool = rawCandidates
+          .filter((c) => missedSet.has(c.stem_id) && !seenStems.has(c.stem_id))
+          .sort((a, b) => Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty));
+        if (missedPool[0]) {
+          chosenStem = allStems.find((s) => s.id === missedPool[0].stem_id) ?? null;
+          chosenPart = firstPartByStem.get(missedPool[0].stem_id) ?? null;
+          chosenStrategy = "retry_similar";
+          reasonForStudent = "Revisiting another missed question so you can master the method cleanly.";
         }
       }
 
@@ -2949,21 +3184,33 @@ Deno.serve(async (req: Request) => {
         reasonForStudent,
       });
 
+      const modePrefix =
+        session.study_mode === "topic_drill"
+          ? "Topic"
+          : session.study_mode === "retry_missed"
+          ? "Retry Missed"
+          : "Adaptive";
+      const nextSessPatch: Record<string, unknown> = {
+        title: `${modePrefix} · ${chosenTopicName || chosenStem.source_ref}`,
+        stage: "attempt",
+        is_transfer: isTransfer,
+        selection_strategy: chosenStrategy,
+        current_stem_id: chosenStem.id,
+        current_part_id: chosenPart.id,
+        hint_level: 0,
+        attempts_on_part: 0,
+        prior_part_context: [],
+        state_summary: `Paper ${session.paper}, Stem ${chosenStem.source_ref} (strategy=${chosenStrategy}, difficulty ${chosenPart.difficulty}/5, ${chosenTotalMarks} marks).`,
+      };
+      if (!session.timer_running) {
+        nextSessPatch.timer_running = true;
+        nextSessPatch.timer_started_at = new Date(nowMs).toISOString();
+      }
+
       const [upRes, openRes] = await Promise.all([
         service
           .from("sessions")
-          .update({
-            title: `${chosenStem.source_ref}${chosenTopicName ? ` · ${chosenTopicName}` : ""}`,
-            stage: "attempt",
-            is_transfer: isTransfer,
-            selection_strategy: chosenStrategy,
-            current_stem_id: chosenStem.id,
-            current_part_id: chosenPart.id,
-            hint_level: 0,
-            attempts_on_part: 0,
-            prior_part_context: [],
-            state_summary: `Paper ${session.paper}, Stem ${chosenStem.source_ref} (strategy=${chosenStrategy}, difficulty ${chosenPart.difficulty}/5, ${chosenTotalMarks} marks).`,
-          })
+          .update(nextSessPatch)
           .eq("id", session.id)
           .select("*")
           .single(),

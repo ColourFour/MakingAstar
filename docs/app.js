@@ -255,6 +255,7 @@
     cooldownTimer: null,
     activeWarningBanner: null, // { kind: "warn"|"danger", text: string }
     tutorDrawerOpen: false,
+    sidepanelTab: "tutor", // "tutor" | "overview"
     tutorMessagesByKey: {}, // { "<sessionId>:<stemId>": Array<row> }
     tutorSending: false,
     tutorPendingText: null,
@@ -287,6 +288,8 @@
     topbarTitle: document.getElementById("topbar-title"),
     paperSelect: document.getElementById("paper-select"),
     aboutTutorBtn: document.getElementById("about-tutor-btn"),
+    sessionTimerPill: document.getElementById("session-timer-pill"),
+    sessionTimerText: document.getElementById("session-timer-text"),
     askTutorBtn: document.getElementById("ask-tutor-btn"),
     stagePill: document.getElementById("stage-pill"),
     endSessionBtn: document.getElementById("end-session-btn"),
@@ -295,12 +298,25 @@
     threadInner: document.getElementById("thread-inner"),
 
     tutorDrawer: document.getElementById("tutor-drawer"),
+    sidepanelTabTutor: document.getElementById("sidepanel-tab-tutor"),
+    sidepanelTabOverview: document.getElementById("sidepanel-tab-overview"),
+    sidepanelPaneTutor: document.getElementById("sidepanel-pane-tutor"),
+    sidepanelPaneOverview: document.getElementById("sidepanel-pane-overview"),
+    overviewBody: document.getElementById("overview-body"),
     tutorDrawerRemaining: document.getElementById("tutor-drawer-remaining"),
     tutorDrawerCloseBtn: document.getElementById("tutor-drawer-close-btn"),
     tutorDrawerMessages: document.getElementById("tutor-drawer-messages"),
     tutorDrawerForm: document.getElementById("tutor-drawer-form"),
     tutorDrawerInput: document.getElementById("tutor-drawer-input"),
     tutorDrawerSendBtn: document.getElementById("tutor-drawer-send-btn"),
+
+    newSessionOverlay: document.getElementById("new-session-overlay"),
+    newSessionCloseBtn: document.getElementById("new-session-close-btn"),
+    modeBtnAdaptive: document.getElementById("mode-btn-adaptive"),
+    modeBtnTopic: document.getElementById("mode-btn-topic"),
+    modeBtnRetry: document.getElementById("mode-btn-retry"),
+    modeTopicPicker: document.getElementById("mode-topic-picker"),
+    modeTopicGrid: document.getElementById("mode-topic-grid"),
 
     welcomeIntroOverlay: document.getElementById("welcome-intro-overlay"),
     welcomeIntroTitle: document.getElementById("welcome-intro-title"),
@@ -706,9 +722,82 @@
       totalComposed.length > CFG.MAX_MESSAGE_LENGTH;
     els.newSessionBtn.disabled = state.sending || locked || needsOnboarding;
     if (els.endSessionBtn) {
-      const showFinish = Boolean(activeSession && activeSession.stage !== "completed" && !needsOnboarding);
-      els.endSessionBtn.classList.toggle("hidden", !showFinish);
+      const showToggle = Boolean(activeSession && !needsOnboarding);
+      els.endSessionBtn.classList.toggle("hidden", !showToggle);
       els.endSessionBtn.disabled = state.sending || locked;
+      if (activeSession) {
+        const running = Boolean(activeSession.timer_running);
+        els.endSessionBtn.textContent = running ? "End Session" : "Resume Session";
+        els.endSessionBtn.classList.toggle("resume", !running);
+      }
+    }
+    syncSessionTimerUI();
+  }
+
+  function computeSessionElapsedSeconds(sess) {
+    if (!sess) return 0;
+    const base = Math.max(0, Number(sess.elapsed_active_seconds ?? 0));
+    if (!sess.timer_running || !sess.timer_started_at) return base;
+    const startMs = Date.parse(sess.timer_started_at);
+    if (!Number.isFinite(startMs)) return base;
+    const delta = Math.min(45 * 60, Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    return base + delta;
+  }
+
+  function formatClockMMSS(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    const hrs = Math.floor(s / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    const secs = s % 60;
+    const mm = String(mins).padStart(2, "0");
+    const ss = String(secs).padStart(2, "0");
+    return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function formatSidebarElapsed(totalSec) {
+    const s = Math.max(0, Math.floor(totalSec));
+    if (s < 60) return `${s}s`;
+    const mins = Math.floor(s / 60);
+    if (mins < 60) return `${mins}m`;
+    const hrs = Math.floor(mins / 60);
+    const remM = mins % 60;
+    return remM ? `${hrs}h ${remM}m` : `${hrs}h`;
+  }
+
+  function syncSessionTimerUI() {
+    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId) || null;
+    if (els.sessionTimerPill && els.sessionTimerText) {
+      if (!activeSession || !state.profile?.onboarding_completed) {
+        els.sessionTimerPill.classList.add("hidden");
+      } else {
+        const running = Boolean(activeSession.timer_running);
+        const sec = computeSessionElapsedSeconds(activeSession);
+        els.sessionTimerPill.classList.remove("hidden");
+        els.sessionTimerPill.classList.toggle("stopped", !running);
+        const dot = els.sessionTimerPill.querySelector(".status-dot");
+        if (dot) {
+          dot.classList.toggle("live", running);
+          dot.classList.toggle("stopped", !running);
+        }
+        els.sessionTimerText.textContent = formatClockMMSS(sec);
+      }
+    }
+
+    // Update live ticking labels in the left sidebar without rebuilding the DOM
+    if (els.sessionList) {
+      els.sessionList.querySelectorAll("[data-timer-session-id]").forEach((el) => {
+        const sid = el.getAttribute("data-timer-session-id");
+        const sess = state.sessions.find((x) => x.id === sid);
+        if (sess && sess.timer_running) {
+          el.textContent = formatSidebarElapsed(computeSessionElapsedSeconds(sess));
+        }
+      });
+    }
+
+    // Update big timer inside Overview tab if open
+    const ovTimer = document.getElementById("overview-live-timer");
+    if (ovTimer && activeSession) {
+      ovTimer.textContent = formatClockMMSS(computeSessionElapsedSeconds(activeSession));
     }
   }
 
@@ -1051,7 +1140,11 @@
     state.activeParts = session.current_stem_id ? state.partsByStemId[session.current_stem_id] || [] : [];
     syncAskTutorButton();
     if (state.tutorDrawerOpen) {
-      loadTutorMessagesForCurrentStem().then(() => renderTutorDrawer());
+      if (state.sidepanelTab === "overview") {
+        renderOverviewPane();
+      } else {
+        loadTutorMessagesForCurrentStem().then(() => renderTutorDrawer());
+      }
     }
     syncComposerPlaceholder();
     renderThread();
@@ -1060,6 +1153,12 @@
   }
 
   /* ---------- Rendering ---------- */
+
+  function studyModeLabel(mode) {
+    if (mode === "topic_drill") return "Topic Drill";
+    if (mode === "retry_missed") return "Retry Missed";
+    return "Adaptive";
+  }
 
   function renderSessionList() {
     if (!state.sessions.length) {
@@ -1070,11 +1169,20 @@
     els.sessionList.innerHTML = state.sessions
       .map((s) => {
         const activeClass = s.id === state.activeSessionId ? "active" : "";
+        const running = Boolean(s.timer_running);
+        const dotCls = running ? "live" : "stopped";
+        const elapsedText = formatSidebarElapsed(computeSessionElapsedSeconds(s));
         return `
           <button class="session-item ${activeClass}" type="button" data-session-id="${escapeHtml(s.id)}">
-            <span class="session-item-title">${escapeHtml(s.title)}</span>
+            <span class="session-item-top-row">
+              <span class="session-item-title-wrap">
+                <span class="status-dot ${dotCls}" title="${running ? "Live session" : "Stopped — click to resume"}"></span>
+                <span class="session-item-title">${escapeHtml(s.title)}</span>
+              </span>
+              <span class="session-item-timer ${dotCls}" data-timer-session-id="${escapeHtml(s.id)}">${escapeHtml(elapsedText)}</span>
+            </span>
             <span class="session-item-meta">
-              <span>${escapeHtml(s.paper)} · ${escapeHtml(stageLabel(s.stage))}</span>
+              <span>${escapeHtml(s.paper)} · ${escapeHtml(studyModeLabel(s.study_mode))}</span>
               <span>${escapeHtml(formatShortDate(s.updated_at))}</span>
             </span>
           </button>
@@ -1083,9 +1191,15 @@
       .join("");
 
     els.sessionList.querySelectorAll(".session-item").forEach((btn) => {
-      btn.addEventListener("click", () => {
+      btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-session-id");
-        if (id) selectSession(id);
+        if (!id) return;
+        const clickedSess = state.sessions.find((x) => x.id === id);
+        await selectSession(id);
+        // Returning to a stopped (red) session automatically makes it green & live again!
+        if (clickedSess && !clickedSess.timer_running && !state.profile?.is_locked) {
+          toggleSessionTimer(id, true);
+        }
       });
     });
   }
@@ -1258,7 +1372,7 @@
         : "";
 
     return `
-      <article class="question-card">
+      <article class="question-card" data-stem-card="${escapeHtml(stem.id)}">
         <div class="question-meta">
           <span class="question-ref">${escapeHtml(stem.paper)} · ${escapeHtml(stem.source_ref)}</span>
           <div class="part-pills">${pillsHtml}${flagBtnHtml}</div>
@@ -1322,7 +1436,7 @@
         </div>
       `;
       const btn = document.getElementById("empty-start-btn");
-      if (btn) btn.addEventListener("click", handleNewSession);
+      if (btn) btn.addEventListener("click", openNewSessionModal);
       return;
     }
 
@@ -1717,6 +1831,9 @@
     renderSessionList();
     syncComposerPlaceholder();
     renderThread();
+    if (state.tutorDrawerOpen && state.sidepanelTab === "overview") {
+      renderOverviewPane();
+    }
     syncComposerLockState();
     scrollToBottom();
     return true;
@@ -1775,16 +1892,59 @@
     }
   }
 
-  async function handleNewSession() {
+  function openNewSessionModal() {
+    if (state.sending || isCooldownActive() || !state.profile?.onboarding_completed) return;
+    if (!els.newSessionOverlay) {
+      handleNewSession({ studyMode: "adaptive" });
+      return;
+    }
+    if (els.modeTopicPicker) els.modeTopicPicker.classList.add("hidden");
+    if (els.modeTopicGrid) {
+      els.modeTopicGrid.innerHTML = (state.topics || [])
+        .map(
+          (t) =>
+            `<button type="button" class="mode-topic-btn" data-pick-topic="${escapeHtml(t.id)}"><strong>${escapeHtml(t.code)}</strong> ${escapeHtml(t.name)}</button>`
+        )
+        .join("");
+      els.modeTopicGrid.querySelectorAll("[data-pick-topic]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const tid = btn.getAttribute("data-pick-topic");
+          if (tid) {
+            closeNewSessionModal();
+            handleNewSession({ studyMode: "topic_drill", focusTopicId: tid });
+          }
+        });
+      });
+    }
+    els.newSessionOverlay.classList.remove("hidden");
+  }
+
+  function closeNewSessionModal() {
+    if (els.newSessionOverlay) els.newSessionOverlay.classList.add("hidden");
+  }
+
+  async function handleNewSession({ studyMode = "adaptive", focusTopicId = null } = {}) {
     if (state.sending || isCooldownActive()) return;
+    closeNewSessionModal();
     state.sending = true;
     syncComposerLockState();
     startPending("start");
     try {
-      const res = await invokeTutorFunction({
+      // Mark other sessions paused locally so sidebar flips to single green dot immediately
+      for (const s of state.sessions) {
+        if (s.timer_running) {
+          s.elapsed_active_seconds = computeSessionElapsedSeconds(s);
+          s.timer_running = false;
+          s.timer_started_at = null;
+        }
+      }
+      const payload = {
         action: "start_session",
         paper: state.activePaper,
-      });
+        study_mode: studyMode,
+      };
+      if (focusTopicId) payload.focus_topic_id = focusTopicId;
+      const res = await invokeTutorFunction(payload);
       stopPending();
       showBanner(null, "");
       if (!applyEdgeResponseDirect(res, { isNewSession: true })) {
@@ -2016,30 +2176,43 @@
     }
   }
 
-  async function handleEndSession() {
-    if (state.sending || !state.activeSessionId) return;
-    state.sending = true;
-    syncComposerLockState();
-    startPending("end");
+  async function toggleSessionTimer(sessionId, running) {
+    if (!sessionId || state.profile?.is_locked) return;
     try {
       const res = await invokeTutorFunction({
-        action: "end_session",
-        session_id: state.activeSessionId,
+        action: "toggle_session_timer",
+        session_id: sessionId,
+        running: Boolean(running),
       });
-      stopPending();
-      showBanner(null, "");
-      if (!applyEdgeResponseDirect(res)) {
-        await loadSessions();
-        await selectSession(state.activeSessionId);
+      if (res?.session?.id) {
+        if (running) {
+          for (const s of state.sessions) {
+            if (s.id !== res.session.id && s.timer_running) {
+              s.elapsed_active_seconds = computeSessionElapsedSeconds(s);
+              s.timer_running = false;
+              s.timer_started_at = null;
+            }
+          }
+        }
+        upsertSessionInState(res.session);
+        renderSessionList();
+        syncComposerLockState();
+        if (state.tutorDrawerOpen && state.sidepanelTab === "overview") {
+          renderOverviewPane();
+        }
       }
     } catch (err) {
-      stopPending();
-      renderThread();
-      showBanner("info", err.message);
-    } finally {
-      state.sending = false;
-      syncComposerLockState();
+      showBanner("warn", err.message || "Could not update session timer.", { dismissible: true });
     }
+  }
+
+  async function handleEndSession() {
+    if (state.sending || !state.activeSessionId) return;
+    const activeSession = state.sessions.find((s) => s.id === state.activeSessionId);
+    if (!activeSession) return;
+    // End Session stops the timer (green -> red stop sign); clicking again resumes (red -> green)!
+    const nextRunning = !Boolean(activeSession.timer_running);
+    await toggleSessionTimer(activeSession.id, nextRunning);
   }
 
   async function handleSendTurn(event) {
@@ -2458,7 +2631,7 @@
 
   els.loginForm.addEventListener("submit", handleLogin);
   els.signoutBtn.addEventListener("click", handleSignOut);
-  els.newSessionBtn.addEventListener("click", handleNewSession);
+  els.newSessionBtn.addEventListener("click", openNewSessionModal);
   els.endSessionBtn.addEventListener("click", handleEndSession);
   els.composerForm.addEventListener("submit", handleSendTurn);
   if (els.submitOnboardingBtn) {
@@ -2594,7 +2767,9 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (els.profileOverlay && !els.profileOverlay.classList.contains("hidden")) {
+      if (els.newSessionOverlay && !els.newSessionOverlay.classList.contains("hidden")) {
+        closeNewSessionModal();
+      } else if (els.profileOverlay && !els.profileOverlay.classList.contains("hidden")) {
         closeLearnerProfileModal();
       } else if (els.nextQOverlay && !els.nextQOverlay.classList.contains("hidden")) {
         closeNextQuestionDialog();
@@ -2662,6 +2837,144 @@
     els.askTutorBtn.setAttribute("aria-expanded", String(Boolean(state.tutorDrawerOpen && hasActiveQuestion)));
   }
 
+  function setSidepanelTab(tab) {
+    state.sidepanelTab = tab === "overview" ? "overview" : "tutor";
+    if (els.sidepanelTabTutor) {
+      const active = state.sidepanelTab === "tutor";
+      els.sidepanelTabTutor.classList.toggle("active", active);
+      els.sidepanelTabTutor.setAttribute("aria-selected", String(active));
+    }
+    if (els.sidepanelTabOverview) {
+      const active = state.sidepanelTab === "overview";
+      els.sidepanelTabOverview.classList.toggle("active", active);
+      els.sidepanelTabOverview.setAttribute("aria-selected", String(active));
+    }
+    if (els.sidepanelPaneTutor) {
+      els.sidepanelPaneTutor.classList.toggle("hidden", state.sidepanelTab !== "tutor");
+    }
+    if (els.sidepanelPaneOverview) {
+      els.sidepanelPaneOverview.classList.toggle("hidden", state.sidepanelTab !== "overview");
+    }
+    if (state.tutorDrawerOpen) {
+      if (state.sidepanelTab === "overview") {
+        renderOverviewPane();
+      } else {
+        loadTutorMessagesForCurrentStem().then(() => renderTutorDrawer());
+      }
+    }
+  }
+
+  function renderOverviewPane() {
+    if (!els.overviewBody) return;
+    const session = state.sessions.find((s) => s.id === state.activeSessionId);
+    if (!session) {
+      els.overviewBody.innerHTML = `<div class="tutor-empty-card">Start or select a session to see your live overview.</div>`;
+      return;
+    }
+
+    const running = Boolean(session.timer_running);
+    const elapsedSec = computeSessionElapsedSeconds(session);
+
+    // Aggregate per-stem progress inside this session
+    const stemOrder = [];
+    const stemStats = new Map();
+    for (const t of state.activeTurns) {
+      if (!t.stem_id) continue;
+      if (!stemStats.has(t.stem_id)) {
+        stemOrder.push(t.stem_id);
+        stemStats.set(t.stem_id, { earned: 0, max: Number(t.max_marks ?? 0), attempts: 0, taught: false, done: false });
+      }
+      const st = stemStats.get(t.stem_id);
+      if (Number(t.max_marks ?? 0) > st.max) st.max = Number(t.max_marks ?? 0);
+      if (t.verdict !== "system" && t.verdict !== "clarification") {
+        st.attempts += 1;
+        if (Number(t.awarded_marks ?? 0) > st.earned) st.earned = Number(t.awarded_marks ?? 0);
+        if (t.verdict === "correct" || t.stage_after === "summary") st.done = true;
+        if (t.stage_after === "teach") {
+          st.taught = true;
+          st.done = true;
+        }
+      }
+    }
+
+    let totalEarned = 0;
+    let totalMax = 0;
+    for (const st of stemStats.values()) {
+      if (st.attempts > 0) {
+        totalEarned += st.earned;
+        totalMax += st.max;
+      }
+    }
+
+    const qItemsHtml = stemOrder
+      .map((sid, idx) => {
+        const stem = state.stemsById[sid];
+        const st = stemStats.get(sid);
+        const ref = stem?.source_ref || sid;
+        let badge = `<span class="pill">In progress</span>`;
+        if (st.attempts > 0) {
+          const cls = st.earned >= st.max && st.max > 0 ? "good" : st.earned > 0 ? "accent" : "warn";
+          badge = `<span class="pill ${cls}">${st.earned}/${st.max}${st.earned >= st.max && st.max > 0 ? " ✓" : ""}</span>`;
+        }
+        return `
+          <button type="button" class="overview-q-item" data-jump-stem="${escapeHtml(sid)}">
+            <span><strong>Q${idx + 1}</strong> · ${escapeHtml(ref)}</span>
+            ${badge}
+          </button>
+        `;
+      })
+      .join("");
+
+    els.overviewBody.innerHTML = `
+      <div class="overview-status-card">
+        <div class="overview-status-row">
+          <span class="pill accent">${escapeHtml(session.paper)} · ${escapeHtml(studyModeLabel(session.study_mode))}</span>
+          <span class="pill ${running ? "good" : "danger"}">${running ? "Live" : "Stopped"}</span>
+        </div>
+        <div class="overview-status-row">
+          <div class="overview-timer-big">
+            <span class="status-dot ${running ? "live" : "stopped"}"></span>
+            <span id="overview-live-timer">${escapeHtml(formatClockMMSS(elapsedSec))}</span>
+          </div>
+          <button id="overview-toggle-timer-btn" class="btn-end-session ${running ? "" : "resume"}" type="button">
+            ${running ? "End Session" : "Resume Session"}
+          </button>
+        </div>
+        <div class="faint-note">
+          ${running ? "Click End Session to pause the timer (turns red). Returning resumes right where you left off." : "Session stopped. Click Resume Session or submit working to go live again."}
+        </div>
+      </div>
+
+      <div class="overview-kpi-row">
+        <div class="overview-kpi">
+          <div class="overview-kpi-label">Questions</div>
+          <div class="overview-kpi-val">${stemOrder.length}</div>
+        </div>
+        <div class="overview-kpi">
+          <div class="overview-kpi-label">Session Marks</div>
+          <div class="overview-kpi-val">${totalMax > 0 ? `${totalEarned} / ${totalMax}` : "—"}</div>
+        </div>
+      </div>
+
+      <div>
+        <div class="faint-note" style="margin-bottom:6px;">Questions in this session (click to jump):</div>
+        <div class="overview-q-list">${qItemsHtml || `<div class="faint-note">No questions yet.</div>`}</div>
+      </div>
+    `;
+
+    const toggleBtn = document.getElementById("overview-toggle-timer-btn");
+    if (toggleBtn) {
+      toggleBtn.addEventListener("click", handleEndSession);
+    }
+    els.overviewBody.querySelectorAll("[data-jump-stem]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const sid = btn.getAttribute("data-jump-stem");
+        const card = els.threadInner.querySelector(`[data-stem-card="${CSS.escape(sid)}"]`);
+        if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+  }
+
   async function setTutorDrawerOpen(open) {
     const hasActiveQuestion = Boolean(state.activeSessionId && state.activeStem?.id);
     state.tutorDrawerOpen = Boolean(open && hasActiveQuestion);
@@ -2670,9 +2983,13 @@
     }
     syncAskTutorButton();
     if (state.tutorDrawerOpen) {
-      await loadTutorMessagesForCurrentStem();
-      renderTutorDrawer();
-      if (els.tutorDrawerInput) els.tutorDrawerInput.focus();
+      if (state.sidepanelTab === "overview") {
+        renderOverviewPane();
+      } else {
+        await loadTutorMessagesForCurrentStem();
+        renderTutorDrawer();
+        if (els.tutorDrawerInput) els.tutorDrawerInput.focus();
+      }
     }
   }
 
@@ -2868,6 +3185,31 @@
   }
   if (els.tutorDrawerCloseBtn) {
     els.tutorDrawerCloseBtn.addEventListener("click", () => setTutorDrawerOpen(false));
+  }
+  if (els.sidepanelTabTutor) {
+    els.sidepanelTabTutor.addEventListener("click", () => setSidepanelTab("tutor"));
+  }
+  if (els.sidepanelTabOverview) {
+    els.sidepanelTabOverview.addEventListener("click", () => setSidepanelTab("overview"));
+  }
+  if (els.newSessionCloseBtn) {
+    els.newSessionCloseBtn.addEventListener("click", closeNewSessionModal);
+  }
+  if (els.newSessionOverlay) {
+    els.newSessionOverlay.addEventListener("click", (e) => {
+      if (e.target === els.newSessionOverlay) closeNewSessionModal();
+    });
+  }
+  if (els.modeBtnAdaptive) {
+    els.modeBtnAdaptive.addEventListener("click", () => handleNewSession({ studyMode: "adaptive" }));
+  }
+  if (els.modeBtnRetry) {
+    els.modeBtnRetry.addEventListener("click", () => handleNewSession({ studyMode: "retry_missed" }));
+  }
+  if (els.modeBtnTopic) {
+    els.modeBtnTopic.addEventListener("click", () => {
+      if (els.modeTopicPicker) els.modeTopicPicker.classList.toggle("hidden");
+    });
   }
   if (els.tutorDrawer) {
     els.tutorDrawer.querySelectorAll(".tutor-quick-chip").forEach((chip) => {

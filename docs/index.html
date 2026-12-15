@@ -182,17 +182,21 @@
           >
             About
           </button>
+          <span id="session-timer-pill" class="session-timer-pill hidden" title="Active study session timer">
+            <span class="status-dot live" aria-hidden="true"></span>
+            <span id="session-timer-text">00:00</span>
+          </span>
+          <span id="stage-pill" class="pill hidden">Attempt</span>
           <button
             id="ask-tutor-btn"
             class="btn-ask-tutor hidden"
             type="button"
             aria-expanded="false"
-            title="Open Ask Tutor side panel for concepts and similar examples (no marks)"
+            title="Toggle right side panel (Ask Tutor & Session Overview)"
           >
-            Ask Tutor
+            ◫ Ask Tutor
           </button>
-          <span id="stage-pill" class="pill hidden">Attempt</span>
-          <button id="end-session-btn" class="btn-ghost hidden" type="button">Finish</button>
+          <button id="end-session-btn" class="btn-end-session hidden" type="button">End Session</button>
         </div>
       </header>
 
@@ -298,65 +302,93 @@
       </div>
     </section>
 
-    <!-- Collapsible "Ask Tutor" Side Drawer (Non-Grading Concept & Parallel Example Tutor) -->
-    <aside id="tutor-drawer" class="tutor-drawer hidden" aria-label="Ask Tutor">
+    <!-- Collapsible Right Side Panel (Antigravity-style: Ask Tutor + Session Overview) -->
+    <aside id="tutor-drawer" class="tutor-drawer hidden" aria-label="Study side panel">
       <div class="tutor-drawer-header">
-        <div>
-          <div class="tutor-drawer-title-row">
-            <strong>Ask Tutor</strong>
-            <span id="tutor-drawer-remaining" class="pill accent">5 left</span>
-          </div>
-          <div class="tutor-drawer-sub">Concepts &amp; similar examples · No marks deducted</div>
+        <div class="sidepanel-tabs" role="tablist" aria-label="Side panel sections">
+          <button
+            id="sidepanel-tab-tutor"
+            class="sidepanel-tab active"
+            type="button"
+            role="tab"
+            aria-selected="true"
+            data-panel-tab="tutor"
+          >
+            Ask Tutor
+          </button>
+          <button
+            id="sidepanel-tab-overview"
+            class="sidepanel-tab"
+            type="button"
+            role="tab"
+            aria-selected="false"
+            data-panel-tab="overview"
+          >
+            Overview
+          </button>
         </div>
-        <button id="tutor-drawer-close-btn" class="icon-btn" type="button" aria-label="Close Ask Tutor" title="Close">
+        <button id="tutor-drawer-close-btn" class="icon-btn" type="button" aria-label="Close side panel" title="Close">
           ✕
         </button>
       </div>
 
-      <div class="tutor-quick-bar" aria-label="Quick help prompts">
-        <button
-          class="tutor-quick-chip"
-          type="button"
-          data-kind="explain_concept"
-          data-prompt="Can you explain the main concept and key formulas I need for this topic?"
-        >
-          Explain concept
-        </button>
-        <button
-          class="tutor-quick-chip"
-          type="button"
-          data-kind="similar_example"
-          data-prompt="Can you walk me through a similar example with different numbers?"
-        >
-          Similar example
-        </button>
-        <button
-          class="tutor-quick-chip"
-          type="button"
-          data-kind="how_to_start"
-          data-prompt="How should I start a question like this without giving away the answer?"
-        >
-          How to start?
-        </button>
-      </div>
+      <!-- Tab 1: Ask Tutor -->
+      <div id="sidepanel-pane-tutor" class="sidepanel-pane">
+        <div class="tutor-subbar">
+          <span class="tutor-drawer-sub">Concepts &amp; similar examples · No marks</span>
+          <span id="tutor-drawer-remaining" class="pill accent">5 left</span>
+        </div>
 
-      <div id="tutor-drawer-messages" class="tutor-drawer-messages"></div>
-
-      <form id="tutor-drawer-form" class="tutor-drawer-form">
-        <textarea
-          id="tutor-drawer-input"
-          class="tutor-drawer-input"
-          rows="2"
-          maxlength="800"
-          placeholder="Ask any math concept question or request a similar example..."
-        ></textarea>
-        <div class="tutor-drawer-form-footer">
-          <span class="tutor-drawer-hint">No grading here — your teacher reviews patterns to help class.</span>
-          <button id="tutor-drawer-send-btn" class="btn-primary tutor-drawer-send" type="submit">
-            Ask
+        <div class="tutor-quick-bar" aria-label="Quick help prompts">
+          <button
+            class="tutor-quick-chip"
+            type="button"
+            data-kind="explain_concept"
+            data-prompt="Can you explain the main concept and key formulas I need for this topic?"
+          >
+            Explain concept
+          </button>
+          <button
+            class="tutor-quick-chip"
+            type="button"
+            data-kind="similar_example"
+            data-prompt="Can you walk me through a similar example with different numbers?"
+          >
+            Similar example
+          </button>
+          <button
+            class="tutor-quick-chip"
+            type="button"
+            data-kind="how_to_start"
+            data-prompt="How should I start a question like this without giving away the answer?"
+          >
+            How to start?
           </button>
         </div>
-      </form>
+
+        <div id="tutor-drawer-messages" class="tutor-drawer-messages"></div>
+
+        <form id="tutor-drawer-form" class="tutor-drawer-form">
+          <textarea
+            id="tutor-drawer-input"
+            class="tutor-drawer-input"
+            rows="2"
+            maxlength="800"
+            placeholder="Ask any math concept question or request a similar example..."
+          ></textarea>
+          <div class="tutor-drawer-form-footer">
+            <span class="tutor-drawer-hint">No grading here — your teacher reviews patterns to help class.</span>
+            <button id="tutor-drawer-send-btn" class="btn-primary tutor-drawer-send" type="submit">
+              Ask
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <!-- Tab 2: Session Overview -->
+      <div id="sidepanel-pane-overview" class="sidepanel-pane hidden">
+        <div id="overview-body" class="overview-body"></div>
+      </div>
     </aside>
   </div>
 
@@ -509,6 +541,56 @@
           <span class="faint-note">Score out of 10</span>
         </div>
         <div id="profile-topic-list" class="profile-topic-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- New Session 3-Mode Chooser Modal -->
+  <div
+    id="new-session-overlay"
+    class="onboarding-overlay hidden"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="new-session-title"
+  >
+    <div class="new-session-modal">
+      <div class="profile-modal-header">
+        <div>
+          <div id="new-session-kicker" class="onboarding-kicker">Start a Study Session</div>
+          <h2 id="new-session-title">Choose Your Practice Mode</h2>
+        </div>
+        <button id="new-session-close-btn" class="icon-btn" type="button" aria-label="Close" title="Close">✕</button>
+      </div>
+
+      <div class="mode-choice-list">
+        <button id="mode-btn-adaptive" class="mode-choice-card primary" type="button" data-study-mode="adaptive">
+          <div class="mode-choice-head">
+            <strong>Adaptive Practice</strong>
+            <span class="pill accent">Recommended</span>
+          </div>
+          <span>Personalized mix based on your learner profile — builds broad syllabus coverage and targets your highest-impact gaps.</span>
+        </button>
+
+        <button id="mode-btn-topic" class="mode-choice-card" type="button" data-study-mode="topic_drill">
+          <div class="mode-choice-head">
+            <strong>Pick a Topic</strong>
+            <span class="pill">Focused Drill</span>
+          </div>
+          <span>Choose any CAIE 9709 topic to practice targeted past-paper questions back-to-back.</span>
+        </button>
+
+        <div id="mode-topic-picker" class="mode-topic-picker hidden">
+          <div class="faint-note" style="margin-bottom:6px;">Select a topic to start:</div>
+          <div id="mode-topic-grid" class="mode-topic-grid"></div>
+        </div>
+
+        <button id="mode-btn-retry" class="mode-choice-card" type="button" data-study-mode="retry_missed">
+          <div class="mode-choice-head">
+            <strong>Retry Missed Questions</strong>
+            <span class="pill warn">Spaced Review</span>
+          </div>
+          <span>Revisit past-paper questions where you missed marks or checked the mark scheme so you lock in the method.</span>
+        </button>
       </div>
     </div>
   </div>
