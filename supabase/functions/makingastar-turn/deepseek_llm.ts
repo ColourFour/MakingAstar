@@ -1046,12 +1046,12 @@ export async function askTutorWithDeepSeek(params: {
 
   const quickHintNote =
     quickPromptKind === "explain_concept"
-      ? "MODE: Student clicked 'Explain the concept'. Give a clear, bite-sized conceptual explanation and key formulas for this topic, with a tiny generic illustration."
+      ? "MODE: Student clicked 'Explain Step-by-Step (Concepts)'. Break down the general method for this style of problem into 3-5 clear numbered steps. EVERY step MUST start on its own line with '**Step N — Concept: <Concept Name>**' followed by a concise 1-2 sentence explanation of the concept/formula used in that step (in KaTeX LaTeX). NEVER solve or plug in the active question's exact numbers — keep it conceptual so the student can apply each step themselves."
       : quickPromptKind === "similar_example"
-      ? "MODE: Student clicked 'Show a similar example'. Invent a completely different parallel exam-style example with different numbers and walk through its solution step by step, then invite them to try their own question."
+      ? "MODE: Student clicked 'Show a similar example'. Invent a completely different parallel exam-style example with different numbers and walk through its solution step by step (noting the concept at each step), then invite them to try their own question."
       : quickPromptKind === "how_to_start"
-      ? "MODE: Student clicked 'How do I start?'. Explain the general strategy and first 1-2 method steps for this style of problem without working through their active numbers."
-      : "MODE: Custom student question. Answer their exact doubt kindly, using a parallel example with different numbers if helpful.";
+      ? "MODE: Student clicked 'How do I start?'. Explain the general strategy and first 1-2 method steps (naming the key concept) for this style of problem without working through their active numbers."
+      : "MODE: Custom student question. Answer their exact doubt kindly, naming the key concept clearly and using a parallel example with different numbers if helpful.";
 
   const buildMessages = (extraConstraint?: string): ChatMessage[] => {
     const msgs: ChatMessage[] = [

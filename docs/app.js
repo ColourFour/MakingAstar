@@ -297,7 +297,10 @@
     threadScroll: document.getElementById("thread-scroll"),
     threadInner: document.getElementById("thread-inner"),
 
+    tutorDrawerBackdrop: document.getElementById("tutor-drawer-backdrop"),
     tutorDrawer: document.getElementById("tutor-drawer"),
+    tutorMoreOptionsBtn: document.getElementById("tutor-more-options-btn"),
+    tutorExtraChips: document.getElementById("tutor-extra-chips"),
     sidepanelTabTutor: document.getElementById("sidepanel-tab-tutor"),
     sidepanelTabOverview: document.getElementById("sidepanel-tab-overview"),
     sidepanelPaneTutor: document.getElementById("sidepanel-pane-tutor"),
@@ -2832,6 +2835,7 @@
     if (!hasActiveQuestion && state.tutorDrawerOpen) {
       state.tutorDrawerOpen = false;
       if (els.tutorDrawer) els.tutorDrawer.classList.add("hidden");
+      if (els.tutorDrawerBackdrop) els.tutorDrawerBackdrop.classList.add("hidden");
     }
     els.askTutorBtn.classList.toggle("active", state.tutorDrawerOpen && hasActiveQuestion);
     els.askTutorBtn.setAttribute("aria-expanded", String(Boolean(state.tutorDrawerOpen && hasActiveQuestion)));
@@ -2981,6 +2985,13 @@
     if (els.tutorDrawer) {
       els.tutorDrawer.classList.toggle("hidden", !state.tutorDrawerOpen);
     }
+    if (els.tutorDrawerBackdrop) {
+      els.tutorDrawerBackdrop.classList.toggle("hidden", !state.tutorDrawerOpen);
+    }
+    // On laptop widths (1024-1380px), collapse the left sidebar automatically so both PNG and Ask Tutor stay wide & readable
+    if (state.tutorDrawerOpen && window.innerWidth >= 1024 && window.innerWidth < 1380) {
+      els.appShell.classList.add("sidebar-collapsed");
+    }
     syncAskTutorButton();
     if (state.tutorDrawerOpen) {
       if (state.sidepanelTab === "overview") {
@@ -3013,6 +3024,35 @@
     return state.tutorMessagesByKey[key];
   }
 
+  function formatTutorReplyWithSteps(rawText) {
+    const src = String(rawText || "").trim();
+    if (!src) return "";
+    // Split on blank lines or before "Step N" headers so each concept step becomes highlightable
+    const normalized = src.replace(/\n(?=(?:\*\*)?Step\s+\d+\b)/gi, "\n\n");
+    const blocks = normalized.split(/\n{2,}/).map((b) => b.trim()).filter(Boolean);
+    const hasStepBlocks = blocks.some((b) => /^(?:\d+\.\s*)?(?:\*\*)?Step\s+\d+\b/i.test(b));
+    if (!hasStepBlocks) {
+      return formatPlainToHtml(src);
+    }
+    return blocks
+      .map((blk) => {
+        if (/^(?:\d+\.\s*)?(?:\*\*)?Step\s+\d+\b/i.test(blk)) {
+          const firstLine = blk.split("\n")[0].replace(/\*\*/g, "").trim().slice(0, 140);
+          return `
+            <div class="tutor-step-block" data-step-label="${escapeHtml(firstLine)}" title="Click to highlight this step for an example or deeper concept explanation">
+              <div>${formatPlainToHtml(blk)}</div>
+              <div class="tutor-step-actions hidden">
+                <button type="button" class="tutor-step-action-btn" data-step-act="example">Similar example for this step</button>
+                <button type="button" class="tutor-step-action-btn" data-step-act="concept">Explain this concept more</button>
+              </div>
+            </div>
+          `;
+        }
+        return `<div>${formatPlainToHtml(blk)}</div>`;
+      })
+      .join("");
+  }
+
   function renderTutorDrawer() {
     if (!els.tutorDrawerMessages) return;
     const key = currentTutorKey();
@@ -3029,18 +3069,19 @@
     if (rows.length === 0 && !state.tutorSending) {
       partsHtml.push(`
         <div class="tutor-empty-card">
-          <strong>Need a concept refresher or a similar example?</strong>
-          Ask anything about the math behind this question — even basic rules or formulas. Your tutor will explain the concept or walk through a <em>different</em> parallel example without taking away marks.
+          <strong>Start with a Step-by-Step Concept Breakdown</strong>
+          Click <em>Explain step-by-step (concepts)</em> above to see the general method with the concept behind each step (no spoilers, zero marks deducted). You can highlight any step to dig deeper, or open <em>More options</em> for a similar example.
         </div>
       `);
     }
 
     for (const r of rows) {
+      const bodyHtml = r.is_flagged ? formatPlainToHtml(r.tutor_reply) : formatTutorReplyWithSteps(r.tutor_reply);
       partsHtml.push(`
         <div class="tutor-bubble-student">${formatPlainToHtml(r.student_question)}</div>
         <div class="tutor-bubble-reply ${r.is_flagged ? "flagged" : ""}">
-          ${formatPlainToHtml(r.tutor_reply)}
-          <div class="tutor-bubble-meta">${r.is_flagged ? "Notice" : "Tutor · Concept & Example (No Marks)"}</div>
+          ${bodyHtml}
+          <div class="tutor-bubble-meta">${r.is_flagged ? "Notice" : "Tutor · Click any step to highlight (No Marks)"}</div>
         </div>
       `);
     }
@@ -3058,7 +3099,7 @@
                 <circle class="spinner-arc" cx="14" cy="14" r="11"></circle>
               </svg>
             </span>
-            <span>Preparing explanation &amp; example…</span>
+            <span>Preparing step-by-step concepts…</span>
           </div>
         </div>
       `);
@@ -3066,6 +3107,38 @@
 
     els.tutorDrawerMessages.innerHTML = partsHtml.join("");
     renderMath(els.tutorDrawerMessages);
+
+    // Wire clickable/highlightable step cards inside tutor replies
+    els.tutorDrawerMessages.querySelectorAll(".tutor-step-block").forEach((stepEl) => {
+      stepEl.addEventListener("click", (ev) => {
+        if (ev.target && ev.target.closest(".tutor-step-action-btn")) return;
+        const already = stepEl.classList.contains("highlighted");
+        els.tutorDrawerMessages.querySelectorAll(".tutor-step-block.highlighted").forEach((other) => {
+          other.classList.remove("highlighted");
+          const acts = other.querySelector(".tutor-step-actions");
+          if (acts) acts.classList.add("hidden");
+        });
+        if (!already) {
+          stepEl.classList.add("highlighted");
+          const acts = stepEl.querySelector(".tutor-step-actions");
+          if (acts) acts.classList.remove("hidden");
+        }
+      });
+
+      const stepLabel = stepEl.getAttribute("data-step-label") || "this step";
+      stepEl.querySelectorAll(".tutor-step-action-btn").forEach((btn) => {
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const act = btn.getAttribute("data-step-act");
+          if (act === "example") {
+            submitAskTutor(`Can you show a similar worked example (with different numbers) focusing on: ${stepLabel}?`, "similar_example");
+          } else {
+            submitAskTutor(`Can you explain the concept behind "${stepLabel}" in a bit more detail?`, "custom");
+          }
+        });
+      });
+    });
+
     els.tutorDrawerMessages.scrollTop = els.tutorDrawerMessages.scrollHeight;
 
     const disabled = state.tutorSending || remaining <= 0;
@@ -3074,13 +3147,13 @@
       els.tutorDrawerInput.placeholder =
         remaining <= 0
           ? "Limit reached on this question — try writing your working on the left!"
-          : "Ask any math concept question or request a similar example...";
+          : "Ask about any concept or step...";
     }
     if (els.tutorDrawerSendBtn) {
       els.tutorDrawerSendBtn.disabled = disabled;
     }
     if (els.tutorDrawer) {
-      els.tutorDrawer.querySelectorAll(".tutor-quick-chip").forEach((chip) => {
+      els.tutorDrawer.querySelectorAll(".tutor-quick-chip, .tutor-step-action-btn").forEach((chip) => {
         chip.disabled = disabled;
       });
     }
@@ -3185,6 +3258,17 @@
   }
   if (els.tutorDrawerCloseBtn) {
     els.tutorDrawerCloseBtn.addEventListener("click", () => setTutorDrawerOpen(false));
+  }
+  if (els.tutorDrawerBackdrop) {
+    els.tutorDrawerBackdrop.addEventListener("click", () => setTutorDrawerOpen(false));
+  }
+  if (els.tutorMoreOptionsBtn && els.tutorExtraChips) {
+    els.tutorMoreOptionsBtn.addEventListener("click", () => {
+      const nowHidden = els.tutorExtraChips.classList.toggle("hidden");
+      els.tutorMoreOptionsBtn.classList.toggle("open", !nowHidden);
+      els.tutorMoreOptionsBtn.setAttribute("aria-expanded", String(!nowHidden));
+      els.tutorMoreOptionsBtn.textContent = nowHidden ? "More options ▾" : "Fewer options ▴";
+    });
   }
   if (els.sidepanelTabTutor) {
     els.sidepanelTabTutor.addEventListener("click", () => setSidepanelTab("tutor"));

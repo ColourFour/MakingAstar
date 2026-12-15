@@ -302,6 +302,9 @@
       </div>
     </section>
 
+    <!-- Mobile/Tablet backdrop when right side panel overlays -->
+    <div id="tutor-drawer-backdrop" class="tutor-drawer-backdrop hidden" aria-hidden="true"></div>
+
     <!-- Collapsible Right Side Panel (Antigravity-style: Ask Tutor + Session Overview) -->
     <aside id="tutor-drawer" class="tutor-drawer hidden" aria-label="Study side panel">
       <div class="tutor-drawer-header">
@@ -335,35 +338,48 @@
       <!-- Tab 1: Ask Tutor -->
       <div id="sidepanel-pane-tutor" class="sidepanel-pane">
         <div class="tutor-subbar">
-          <span class="tutor-drawer-sub">Concepts &amp; similar examples · No marks</span>
+          <span class="tutor-drawer-sub">Step-by-step concepts · No marks deducted</span>
           <span id="tutor-drawer-remaining" class="pill accent">5 left</span>
         </div>
 
-        <div class="tutor-quick-bar" aria-label="Quick help prompts">
-          <button
-            class="tutor-quick-chip"
-            type="button"
-            data-kind="explain_concept"
-            data-prompt="Can you explain the main concept and key formulas I need for this topic?"
-          >
-            Explain concept
-          </button>
-          <button
-            class="tutor-quick-chip"
-            type="button"
-            data-kind="similar_example"
-            data-prompt="Can you walk me through a similar example with different numbers?"
-          >
-            Similar example
-          </button>
-          <button
-            class="tutor-quick-chip"
-            type="button"
-            data-kind="how_to_start"
-            data-prompt="How should I start a question like this without giving away the answer?"
-          >
-            How to start?
-          </button>
+        <div class="tutor-quick-bar" aria-label="Tutor help options">
+          <div class="tutor-quick-primary-row">
+            <button
+              class="tutor-quick-chip primary"
+              type="button"
+              data-kind="explain_concept"
+              data-prompt="Explain this type of problem step by step, noting the mathematical concept behind each step."
+            >
+              Explain step-by-step (concepts)
+            </button>
+            <button
+              id="tutor-more-options-btn"
+              class="tutor-more-toggle"
+              type="button"
+              aria-expanded="false"
+              title="Show more help options"
+            >
+              More options ▾
+            </button>
+          </div>
+          <div id="tutor-extra-chips" class="tutor-extra-chips hidden">
+            <button
+              class="tutor-quick-chip"
+              type="button"
+              data-kind="similar_example"
+              data-prompt="Can you walk me through a similar example with different numbers, noting the concept at each step?"
+            >
+              Show a similar example
+            </button>
+            <button
+              class="tutor-quick-chip"
+              type="button"
+              data-kind="how_to_start"
+              data-prompt="How should I start a question like this without giving away the answer?"
+            >
+              How do I start?
+            </button>
+          </div>
         </div>
 
         <div id="tutor-drawer-messages" class="tutor-drawer-messages"></div>
@@ -374,10 +390,10 @@
             class="tutor-drawer-input"
             rows="2"
             maxlength="800"
-            placeholder="Ask any math concept question or request a similar example..."
+            placeholder="Ask about any concept or step..."
           ></textarea>
           <div class="tutor-drawer-form-footer">
-            <span class="tutor-drawer-hint">No grading here — your teacher reviews patterns to help class.</span>
+            <span class="tutor-drawer-hint">Tip: click any step above to ask for a deeper explanation or similar example.</span>
             <button id="tutor-drawer-send-btn" class="btn-primary tutor-drawer-send" type="submit">
               Ask
             </button>
