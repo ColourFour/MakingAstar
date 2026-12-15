@@ -2131,12 +2131,9 @@ Deno.serve(async (req: Request) => {
       // If flagged misuse inside Ask Tutor, apply the same soft warning ladder (0s on 1st & 2nd)
       if (tutorVerdict !== "answered") {
         const penalty = computePenalty(
-          {
-            strike_count: typedProfile.strike_count,
-            last_strike_at: typedProfile.last_strike_at,
-            is_locked: typedProfile.is_locked,
-          },
           tutorVerdict,
+          typedProfile.strike_count,
+          typedProfile.last_strike_at,
           nowMs,
         );
 
