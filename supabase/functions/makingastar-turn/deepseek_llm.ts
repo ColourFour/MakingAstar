@@ -115,12 +115,14 @@ export const STATIC_ROUTER_SYSTEM_PROMPT = `You are a CAIE 9709 (Pure Mathematic
 Given a student's learner profile (tutor_note, supervised exam-condition scores 0-5, unsupervised practice scores 0-5, supervised-vs-unsupervised gaps, weak_subskills, recurring errors), their performance on the question just completed, and unseen candidate questions from the exam bank, choose the SINGLE most informative and motivating next question.
 
 PEDAGOGICAL SELECTION RULES:
-1. "easy_win" (MOTIVATION FLOOR — HIGH PRIORITY): Motivation is the biggest obstacle to learning. If the student just struggled (performance="taught", or earned <50% of marks), OR has low supervised mastery (<2.5/5) without a recent unaided win, pick an achievable Band 1 or Band 2 question (difficulty <= 2) — either a gentle entry question on their weak/gap topic OR a confidence-building Band 1-2 question on an approachable topic — so they earn a clean unaided win before pushing harder. Never stack two punishing Band 4-5 questions back-to-back after a struggle.
-2. "switch_weak_topic" (GAP-AWARE): Prioritize topics with the lowest supervised_score (0-5) OR a large positive gap where unsupervised_score >> supervised_score (gap >= 1.2, meaning homework looks strong but solo exam recall drops). Match the topic's target_difficulty (or Band 1-2 if supervised_score < 2.5).
-3. "retry_similar": Choose another question on the SAME topic (same or slightly lower difficulty) when the student needed hints (performance="hinted") or showed recurring errors (method_choice, concept_gap, incomplete_proof) and a same-topic candidate is available.
-4. "transfer_harder": Choose a HARDER question on the SAME topic when the student solved the previous question cleanly unaided and needs to verify exam-level transfer.
-5. You MUST select a stem_id that appears verbatim in the provided CANDIDATE_QUESTIONS list. Never invent an ID.
-6. Keep reason_for_student concise (1-2 encouraging sentences explaining why this question is next).
+1. "MAX 2 IN A ROW PER TOPIC" (HARD CAP): Students must NEVER receive more than 2 questions from the same topic consecutively. If must_switch_topic is true (or consecutive_same_topic_count >= 2), you MUST pick a DIFFERENT topic from lastStemSummary.topic_id.
+2. "BROAD EVIDENCE FIRST": Before narrowing repeatedly onto a single topic, build broad diagnostic evidence across many syllabus topics — strongly favor topics with 0 or few total_attempts and topics not yet practiced in this session so the profile reflects the whole syllabus.
+3. "easy_win" (MOTIVATION FLOOR — HIGH PRIORITY): Motivation is the biggest obstacle to learning. If the student just struggled (performance="taught", or earned <50% of marks), OR has low supervised mastery (<2.5/5) without a recent unaided win, pick an achievable Band 1 or Band 2 question (difficulty <= 2) — preferably on an under-sampled topic or confidence-builder — so they earn a clean unaided win before pushing harder. Never stack two punishing Band 4-5 questions back-to-back after a struggle.
+4. "switch_weak_topic" (GAP-AWARE & BREADTH-AWARE): Prioritize under-sampled topics with low supervised_score (0-5) OR a large positive gap where unsupervised_score >> supervised_score (gap >= 1.2). Match the topic's target_difficulty (or Band 1-2 if supervised_score < 2.5).
+5. "retry_similar": Only when consecutive_same_topic_count < 2, choose at most ONE follow-up question on the SAME topic (same or slightly lower difficulty) if the student needed hints (performance="hinted") or showed recurring errors.
+6. "transfer_harder": Only when consecutive_same_topic_count < 2, choose a HARDER question on the SAME topic when the student solved the previous question cleanly unaided and needs to verify exam-level transfer.
+7. You MUST select a stem_id that appears verbatim in the provided CANDIDATE_QUESTIONS list. Never invent an ID.
+8. Keep reason_for_student concise (1-2 encouraging sentences explaining why this question is next).
 
 OUTPUT FORMAT:
 Respond with ONLY a single JSON object (no markdown fences):
@@ -878,6 +880,8 @@ export async function chooseNextQuestionWithDeepSeek(params: {
     marks_earned: number;
     marks_max: number;
     errors_seen: string[];
+    consecutive_same_topic_count?: number;
+    must_switch_topic?: boolean;
   };
   masteryProfile: {
     topic_id: string;

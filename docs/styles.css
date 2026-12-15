@@ -623,6 +623,44 @@ select {
   color: #bfdbfe;
 }
 
+.status-banner.pop-warning {
+  font-weight: 500;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  animation: bannerPop 0.24s ease-out;
+}
+
+.status-banner-text {
+  flex: 1;
+  line-height: 1.45;
+}
+
+.status-banner-dismiss {
+  flex-shrink: 0;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(0, 0, 0, 0.22);
+  color: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.status-banner-dismiss:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+@keyframes bannerPop {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .status-banner.warn {
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.35);

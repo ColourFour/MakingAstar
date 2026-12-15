@@ -253,6 +253,7 @@
     pendingRequest: null, // { kind: "send"|"reveal"|"next"|"start"|"end", studentMessage?: string, stepIdx: number }
     pendingTicker: null,
     cooldownTimer: null,
+    activeWarningBanner: null, // { kind: "warn"|"danger", text: string }
   };
 
   // DOM refs
@@ -459,14 +460,28 @@
     return `${String(m).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
   }
 
-  function showBanner(kind, message) {
+  function showBanner(kind, message, { dismissible = false } = {}) {
     if (!message) {
       els.statusBanner.classList.add("hidden");
-      els.statusBanner.textContent = "";
+      els.statusBanner.innerHTML = "";
       return;
     }
-    els.statusBanner.className = `status-banner ${kind}`;
-    els.statusBanner.textContent = message;
+    els.statusBanner.className = `status-banner ${kind}${dismissible ? " pop-warning" : ""}`;
+    if (dismissible) {
+      els.statusBanner.innerHTML = `
+        <span class="status-banner-text">${escapeHtml(message)}</span>
+        <button type="button" class="status-banner-dismiss" aria-label="Dismiss warning">Got it ✕</button>
+      `;
+      const dismissBtn = els.statusBanner.querySelector(".status-banner-dismiss");
+      if (dismissBtn) {
+        dismissBtn.addEventListener("click", () => {
+          state.activeWarningBanner = null;
+          showBanner(null, "");
+        });
+      }
+    } else {
+      els.statusBanner.textContent = message;
+    }
   }
 
   function stageLabel(stage) {
@@ -603,14 +618,21 @@
     const needsOnboarding = Boolean(state.profile && !state.profile.onboarding_completed);
 
     if (locked) {
-      showBanner("danger", "Account locked after repeated misuse flags. Ask your teacher to unlock it.");
+      state.activeWarningBanner = null;
+      showBanner("danger", "Account locked after repeated rule breaks. Ask your teacher to unlock it.");
       els.userStatusSub.textContent = "Locked";
     } else if (remainingSec > 0) {
+      state.activeWarningBanner = null;
       showBanner("warn", `Cooldown active — you can submit again in ${formatDuration(remainingSec)}.`);
       els.userStatusSub.textContent = `Cooldown ${formatDuration(remainingSec)}`;
     } else {
       els.userStatusSub.textContent = state.profile?.role === "admin" ? "Admin" : "Ready";
-      if (els.statusBanner.classList.contains("warn") || els.statusBanner.classList.contains("danger")) {
+      if (state.activeWarningBanner) {
+        const curText = els.statusBanner.querySelector(".status-banner-text")?.textContent;
+        if (els.statusBanner.classList.contains("hidden") || curText !== state.activeWarningBanner.text) {
+          showBanner(state.activeWarningBanner.kind, state.activeWarningBanner.text, { dismissible: true });
+        }
+      } else if (els.statusBanner.classList.contains("warn") || els.statusBanner.classList.contains("danger")) {
         showBanner(null, "");
       }
     }
@@ -1483,6 +1505,14 @@
     if (res.profile) {
       state.profile = { ...state.profile, ...res.profile };
     }
+    if (res.penalty?.warning_banner && !res.penalty.is_locked && !(res.penalty.cooldown_seconds > 0)) {
+      state.activeWarningBanner = {
+        kind: Number(res.penalty.new_strike_count ?? 1) >= 2 ? "danger" : "warn",
+        text: res.penalty.warning_banner,
+      };
+    } else if (!res.penalty) {
+      state.activeWarningBanner = null;
+    }
     if (res.mark_scheme_signed_url && res.turn?.mark_scheme_image_path) {
       state.signedMarkSchemes[res.turn.mark_scheme_image_path] = res.mark_scheme_signed_url;
     }
@@ -2108,6 +2138,7 @@
     state.signedMarkSchemes = {};
     state.onboardingStepIdx = 0;
     state.composerLines = [];
+    state.activeWarningBanner = null;
     if (state.mathMode) setMathMode(false, { commitActive: false });
     renderComposerLines();
     stopPending();

@@ -303,7 +303,13 @@ async function pickNextStemForStudent(
   service: any,
   userId: string,
   paper: "P1" | "P3",
-  options?: { excludeStemIds?: Set<string>; targetDifficulty?: number | null; preferEasyWin?: boolean },
+  options?: {
+    excludeStemIds?: Set<string>;
+    avoidTopicIds?: Set<string>;
+    recentTopicCounts?: Map<string, number>;
+    targetDifficulty?: number | null;
+    preferEasyWin?: boolean;
+  },
 ) {
   const [loadedBank, recentSessRes, masteryRes, reservedRes, openFlagsRes, seenRes] = await Promise.all([
     loadActivePaperStemsWithFirstParts(service, paper),
@@ -312,7 +318,7 @@ async function pickNextStemForStudent(
       .select("current_stem_id")
       .eq("user_id", userId)
       .eq("paper", paper)
-      .order("started_at", { ascending: false })
+      .order("updated_at", { ascending: false })
       .limit(20),
     service
       .from("mastery")
@@ -336,13 +342,31 @@ async function pickNextStemForStudent(
   const seenProfileIds = new Set<string>(
     (seenRes.data || []).map((r: { stem_id: string }) => r.stem_id),
   );
+  const recentSessionStemIds = (recentSessRes.data || [])
+    .map((s: { current_stem_id: string | null }) => s.current_stem_id)
+    .filter(Boolean) as string[];
   const usedIds = new Set<string>([
     ...seenProfileIds,
-    ...((recentSessRes.data || []).map((s: { current_stem_id: string | null }) => s.current_stem_id).filter(Boolean) as string[]),
+    ...recentSessionStemIds,
   ]);
   const excludeIds = options?.excludeStemIds ?? new Set<string>();
   const targetDiffOverride = options?.targetDifficulty ?? null;
   const preferEasyWin = Boolean(options?.preferEasyWin);
+
+  // Enforce max 2 consecutive questions from the same topic across sessions as well
+  const avoidTopicIds = new Set<string>(options?.avoidTopicIds ?? []);
+  const recentTopicCounts = new Map<string, number>(options?.recentTopicCounts ?? []);
+  const recentTopicsSeq: string[] = [];
+  for (const sid of recentSessionStemIds.slice(0, 6)) {
+    const tid = firstPartByStem.get(sid)?.topic_id;
+    if (tid) {
+      recentTopicsSeq.push(tid);
+      recentTopicCounts.set(tid, (recentTopicCounts.get(tid) ?? 0) + 1);
+    }
+  }
+  if (recentTopicsSeq.length >= 2 && recentTopicsSeq[0] === recentTopicsSeq[1]) {
+    avoidTopicIds.add(recentTopicsSeq[0]);
+  }
 
   const masteryMap = new Map<string, MasteryRowLite>();
   for (const row of (masteryRes.data || []) as MasteryRowLite[]) {
@@ -353,6 +377,19 @@ async function pickNextStemForStudent(
   if (eligible.length === 0) {
     throw new Error(`No unreserved active ${paper} stems with part 1 available.`);
   }
+
+  // Effective breadth-aware priority:
+  // Combines gap-aware priority with a strong breadth bonus for under-sampled topics
+  // (low total_attempts + not recently practiced) so the system gathers broad evidence
+  // across the syllabus before narrowing repeatedly onto one topic.
+  const effectivePriority = (topicId: string, m: MasteryRowLite | undefined): number => {
+    const basePri = computeTopicPriority(m);
+    const attempts = Number(m?.total_attempts ?? 0);
+    const recentCnt = recentTopicCounts.get(topicId) ?? 0;
+    const breadthBonus = attempts === 0 ? 1.8 : attempts <= 2 ? 0.9 : 0;
+    const repeatPenalty = recentCnt * 1.1;
+    return basePri + breadthBonus - repeatPenalty;
+  };
 
   const candidates = eligible.sort((a, b) => {
     const aExcl = excludeIds.has(a.id) ? 1 : 0;
@@ -365,12 +402,18 @@ async function pickNextStemForStudent(
 
     const aPart = firstPartByStem.get(a.id)!;
     const bPart = firstPartByStem.get(b.id)!;
+
+    // Hard cap: never serve 3rd consecutive question from the same topic
+    const aAvoid = avoidTopicIds.has(aPart.topic_id) ? 1 : 0;
+    const bAvoid = avoidTopicIds.has(bPart.topic_id) ? 1 : 0;
+    if (aAvoid !== bAvoid) return aAvoid - bAvoid;
+
     const aMast = masteryMap.get(aPart.topic_id);
     const bMast = masteryMap.get(bPart.topic_id);
 
-    // 1. Gap-aware topic priority (lowest supervised + largest unsupervised-supervised gap)
-    const aPri = computeTopicPriority(aMast);
-    const bPri = computeTopicPriority(bMast);
+    // 1. Breadth-aware + gap-aware topic priority
+    const aPri = effectivePriority(aPart.topic_id, aMast);
+    const bPri = effectivePriority(bPart.topic_id, bMast);
     if (Math.abs(aPri - bPri) > 0.25) return bPri - aPri;
 
     // 2. Match target difficulty (with easy-win Band 1-2 cap for motivation floor)
@@ -459,7 +502,7 @@ async function flagAndAdvanceToNextQuestion(params: {
     return jsonResponse({ error: "No active question to flag." }, 400);
   }
 
-  const [{ data: oldStem }, { data: sessTurns }, { data: userFlags }] = await Promise.all([
+  const [{ data: oldStem }, { data: sessTurns }, { data: userFlags }, loadedBank] = await Promise.all([
     service.from("question_stems").select("source_ref").eq("id", flaggedStemId).maybeSingle(),
     service
       .from("turns")
@@ -467,17 +510,33 @@ async function flagAndAdvanceToNextQuestion(params: {
       .eq("session_id", session.id)
       .order("turn_index", { ascending: true }),
     service.from("question_flags").select("stem_id").eq("user_id", userId),
+    loadActivePaperStemsWithFirstParts(service, session.paper),
   ]);
 
   const oldSourceRef = oldStem?.source_ref ?? flaggedStemId;
   const seenStems = new Set<string>([flaggedStemId]);
+  const sessStemSeq: string[] = [];
   let maxTurnIdx = 0;
   for (const t of sessTurns || []) {
-    if (t.stem_id) seenStems.add(t.stem_id);
+    if (t.stem_id) {
+      seenStems.add(t.stem_id);
+      if (sessStemSeq[sessStemSeq.length - 1] !== t.stem_id) sessStemSeq.push(t.stem_id);
+    }
     if (t.turn_index > maxTurnIdx) maxTurnIdx = t.turn_index;
   }
   for (const f of userFlags || []) {
     if (f.stem_id) seenStems.add(f.stem_id);
+  }
+  const flagRecentTopicCounts = new Map<string, number>();
+  const flagAvoidTopics = new Set<string>();
+  const sessTopicsSeq = sessStemSeq
+    .map((sid) => loadedBank.firstPartByStem.get(sid)?.topic_id)
+    .filter(Boolean) as string[];
+  for (const tid of sessTopicsSeq) {
+    flagRecentTopicCounts.set(tid, (flagRecentTopicCounts.get(tid) ?? 0) + 1);
+  }
+  if (sessTopicsSeq.length >= 2 && sessTopicsSeq[sessTopicsSeq.length - 1] === sessTopicsSeq[sessTopicsSeq.length - 2]) {
+    flagAvoidTopics.add(sessTopicsSeq[sessTopicsSeq.length - 1]);
   }
 
   // Evict local bank cache immediately and quarantine flagged stem (active = false) until manual teacher review
@@ -504,6 +563,8 @@ async function flagAndAdvanceToNextQuestion(params: {
     recordTutorSeenStem(service, userId, flaggedStemId),
     pickNextStemForStudent(service, userId, session.paper, {
       excludeStemIds: seenStems,
+      avoidTopicIds: flagAvoidTopics,
+      recentTopicCounts: flagRecentTopicCounts,
       preferEasyWin: true,
     }),
   ]);
@@ -2009,12 +2070,58 @@ Deno.serve(async (req: Request) => {
       const allStems = loadedBank.stems;
       const firstPartByStem = loadedBank.firstPartByStem;
 
+      // Compute chronological sequence of distinct stems in this session to enforce MAX 2 consecutive questions per topic
+      const sessionStemSeq: string[] = [];
+      for (const t of sessTurns) {
+        if (t.stem_id && sessionStemSeq[sessionStemSeq.length - 1] !== t.stem_id) {
+          sessionStemSeq.push(t.stem_id);
+        }
+      }
+      if (session.current_stem_id && sessionStemSeq[sessionStemSeq.length - 1] !== session.current_stem_id) {
+        sessionStemSeq.push(session.current_stem_id);
+      }
+
+      const sessionTopicSeq = sessionStemSeq
+        .map((sid) => firstPartByStem.get(sid)?.topic_id || (sid === session.current_stem_id ? prevTopicId : ""))
+        .filter(Boolean);
+
+      // If this session only has 1 stem so far, check the immediately preceding session's last stem too
+      if (sessionTopicSeq.length === 1 && prevTopicId) {
+        const prevOtherSessStem = (recentSessRes.data || [])
+          .map((s: { current_stem_id: string | null }) => s.current_stem_id)
+          .find((sid: string | null) => Boolean(sid) && sid !== session.current_stem_id);
+        const prevOtherTopic = prevOtherSessStem ? firstPartByStem.get(prevOtherSessStem)?.topic_id : "";
+        if (prevOtherTopic) {
+          sessionTopicSeq.unshift(prevOtherTopic);
+        }
+      }
+
+      let consecutiveSameTopicCount = 0;
+      if (prevTopicId) {
+        for (let i = sessionTopicSeq.length - 1; i >= 0; i--) {
+          if (sessionTopicSeq[i] === prevTopicId) consecutiveSameTopicCount += 1;
+          else break;
+        }
+      }
+      const mustSwitchTopic = Boolean(prevTopicId && consecutiveSameTopicCount >= 2);
+
+      // Count how many stems per topic were already worked in this session (for broad-evidence routing)
+      const sessionTopicCounts = new Map<string, number>();
+      for (const tid of sessionTopicSeq) {
+        sessionTopicCounts.set(tid, (sessionTopicCounts.get(tid) ?? 0) + 1);
+      }
+
       // Hard-exclude reserved upcoming-test stems, open-flagged stems, and current stem; flag seen stems
-      const allCandidates: (CandidateStemSummary & { exam_year: number; topic_priority: number })[] = allStems
+      const rawCandidates: (CandidateStemSummary & { exam_year: number; topic_priority: number })[] = allStems
         .filter((s) => firstPartByStem.has(s.id) && s.id !== session.current_stem_id && !blockedIds.has(s.id))
         .map((s) => {
           const fp = firstPartByStem.get(s.id)!;
           const m = masteryByTopic.get(fp.topic_id);
+          const attempts = Number(m?.total_attempts ?? 0);
+          const sessCnt = sessionTopicCounts.get(fp.topic_id) ?? 0;
+          // Breadth-first boost: under-sampled topics get strong priority over repeating already-tested topics
+          const breadthBonus = attempts === 0 ? 1.8 : attempts <= 2 ? 0.9 : 0;
+          const repeatPenalty = sessCnt * 1.4;
           return {
             stem_id: s.id,
             source_ref: s.source_ref,
@@ -2026,9 +2133,15 @@ Deno.serve(async (req: Request) => {
             is_easy_win_candidate: fp.difficulty <= 2,
             matches_weak_subskill: matchesWeakSubskills(s.prompt_text, m?.weak_subskills),
             exam_year: s.exam_year ?? 0,
-            topic_priority: computeTopicPriority(m),
+            topic_priority: computeTopicPriority(m) + breadthBonus - repeatPenalty,
           };
         });
+
+      // Enforce hard 2-in-a-row cap: remove prevTopicId completely when consecutiveSameTopicCount >= 2
+      const nonStreakCandidates = mustSwitchTopic
+        ? rawCandidates.filter((c) => c.topic_id !== prevTopicId)
+        : rawCandidates;
+      const allCandidates = nonStreakCandidates.length > 0 ? nonStreakCandidates : rawCandidates;
 
       const modernPref = (a: { exam_year: number }, b: { exam_year: number }) => {
         const am = a.exam_year >= 2020 ? 1 : 0;
@@ -2037,10 +2150,10 @@ Deno.serve(async (req: Request) => {
         return b.exam_year - a.exam_year;
       };
 
-      // Build a balanced shortlist of up to 10 real unseen DB candidates:
-      //  - Up to 2 EASY-WIN candidates (Band 1-2: 1 on active/weak gap topic + 1 confidence-builder)
-      //  - Up to 3 same-topic candidates near targetDifficulty
-      //  - Up to 5 gap/weakest-supervised topic candidates matched near their target_difficulty
+      // Build a breadth-first balanced shortlist of up to 10 real unseen DB candidates:
+      //  - Up to 2 EASY-WIN candidates (Band 1-2 on different/under-sampled topics)
+      //  - At most 2 same-topic candidates ONLY when consecutiveSameTopicCount < 2
+      //  - Up to 6-8 broad other-topic candidates covering diverse syllabus topics (max 1-2 per topic)
       const easyWinPool = allCandidates
         .filter((c) => !c.seen_recently && c.difficulty <= 2)
         .sort((a, b) => {
@@ -2052,20 +2165,23 @@ Deno.serve(async (req: Request) => {
       const confidentEasyWinPool = allCandidates
         .filter((c) => !c.seen_recently && c.difficulty <= 2 && c.topic_id !== prevTopicId)
         .sort((a, b) => {
-          // Prefer a topic where the student has solid footing for a guaranteed morale boost
-          if (Math.abs(a.topic_priority - b.topic_priority) > 0.3) return a.topic_priority - b.topic_priority;
+          const aSess = sessionTopicCounts.get(a.topic_id) ?? 0;
+          const bSess = sessionTopicCounts.get(b.topic_id) ?? 0;
+          if (aSess !== bSess) return aSess - bSess;
           return modernPref(a, b);
         });
 
-      const sameTopicPool = allCandidates
-        .filter((c) => c.topic_id === prevTopicId)
-        .sort((a, b) => {
-          if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
-          const dDiff = Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty);
-          if (dDiff !== 0) return dDiff;
-          if (a.matches_weak_subskill !== b.matches_weak_subskill) return a.matches_weak_subskill ? -1 : 1;
-          return modernPref(a, b);
-        });
+      const sameTopicPool = mustSwitchTopic
+        ? []
+        : allCandidates
+            .filter((c) => c.topic_id === prevTopicId)
+            .sort((a, b) => {
+              if (a.seen_recently !== b.seen_recently) return a.seen_recently ? 1 : -1;
+              const dDiff = Math.abs(a.difficulty - targetDifficulty) - Math.abs(b.difficulty - targetDifficulty);
+              if (dDiff !== 0) return dDiff;
+              if (a.matches_weak_subskill !== b.matches_weak_subskill) return a.matches_weak_subskill ? -1 : 1;
+              return modernPref(a, b);
+            });
 
       const gapTopicPool = allCandidates
         .filter((c) => c.topic_id !== prevTopicId)
@@ -2101,9 +2217,17 @@ Deno.serve(async (req: Request) => {
       // Guarantee 2 easy-win candidates in the shortlist
       pushCandidate(easyWinPool[0]);
       pushCandidate(confidentEasyWinPool[0]);
-      for (const c of sameTopicPool.slice(0, 3)) pushCandidate(c);
+      for (const c of sameTopicPool.slice(0, 2)) pushCandidate(c);
 
+      // Spread across distinct topics first (1 per topic on pass 1, then up to 2 per topic on pass 2)
       const otherTopicCounts = new Map<string, number>();
+      for (const c of gapTopicPool) {
+        if (shortlist.length >= 10) break;
+        const cnt = otherTopicCounts.get(c.topic_id) ?? 0;
+        if (cnt >= 1) continue;
+        pushCandidate(c);
+        otherTopicCounts.set(c.topic_id, cnt + 1);
+      }
       for (const c of gapTopicPool) {
         if (shortlist.length >= 10) break;
         const cnt = otherTopicCounts.get(c.topic_id) ?? 0;
@@ -2123,7 +2247,13 @@ Deno.serve(async (req: Request) => {
       let chosenStem: ActiveStemInfo | null = null;
       let chosenPart: PartInfo | null = null;
       let chosenStrategy: "easy_win" | "retry_similar" | "transfer_harder" | "switch_weak_topic" =
-        struggled ? "easy_win" : stemPerf === "unaided" ? "transfer_harder" : "switch_weak_topic";
+        mustSwitchTopic
+          ? (struggled ? "easy_win" : "switch_weak_topic")
+          : struggled
+          ? "easy_win"
+          : stemPerf === "unaided"
+          ? "transfer_harder"
+          : "switch_weak_topic";
       let reasonForStudent = "";
 
       if (activeMode === "deepseek" && shortlist.length > 0) {
@@ -2143,6 +2273,8 @@ Deno.serve(async (req: Request) => {
               marks_earned: lastStemMarksEarned,
               marks_max: lastStemMarksMax,
               errors_seen: [...lastStemErrors],
+              consecutive_same_topic_count: consecutiveSameTopicCount,
+              must_switch_topic: mustSwitchTopic,
             },
             masteryProfile,
             topErrorsByTopic,
@@ -2152,7 +2284,8 @@ Deno.serve(async (req: Request) => {
           if (llmChoice) {
             const matched = allStems.find((s) => s.id === llmChoice.chosen_stem_id);
             const matchedPart = firstPartByStem.get(llmChoice.chosen_stem_id);
-            if (matched && matchedPart) {
+            const violatesStreak = Boolean(mustSwitchTopic && matchedPart && matchedPart.topic_id === prevTopicId);
+            if (matched && matchedPart && !violatesStreak) {
               chosenStem = matched;
               chosenPart = matchedPart;
               chosenStrategy = llmChoice.strategy;
@@ -2172,15 +2305,23 @@ Deno.serve(async (req: Request) => {
           service,
           userId,
           session.paper,
-          { excludeStemIds: seenStems, targetDifficulty: struggled ? 1 : targetDifficulty, preferEasyWin: struggled },
+          {
+            excludeStemIds: seenStems,
+            avoidTopicIds: mustSwitchTopic && prevTopicId ? new Set([prevTopicId]) : undefined,
+            recentTopicCounts: sessionTopicCounts,
+            targetDifficulty: struggled ? 1 : targetDifficulty,
+            preferEasyWin: struggled,
+          },
         );
         chosenStem = fallback.stem;
         chosenPart = fallback.firstPart;
-        reasonForStudent = struggled
+        reasonForStudent = mustSwitchTopic
+          ? "Switching to a fresh syllabus topic so we build broad coverage across Paper " + session.paper + "."
+          : struggled
           ? "Let's build momentum with a clean, achievable question before stepping back up."
           : stemPerf === "unaided"
-          ? "Strong unaided work — stepping up to a harder question to test exam transfer."
-          : "Moving to your next recommended question based on your supervised-vs-practice profile.";
+          ? "Strong unaided work — stepping up to check exam transfer."
+          : "Moving to your next recommended topic to broaden your profile.";
       }
 
       const [, { data: chosenPartsData }] = await Promise.all([

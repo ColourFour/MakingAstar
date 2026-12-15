@@ -49,6 +49,7 @@ export interface PenaltyResult {
   cooldown_seconds: number;
   cooldown_until: string | null;
   is_locked: boolean;
+  warning_banner: string | null;
   canned_reply: string;
 }
 
@@ -69,12 +70,13 @@ export function effectiveStrikeCount(
 }
 
 /**
- * Escalating cooldown schedule (with 1-strike/day decay):
- *  - Strike 1: 120s
- *  - Strike 2: 360s
- *  - Strike 3: 24h (86400s)
- *  - Strike 4: 24h (86400s)
- *  - Strike 5+: Hard lock (is_locked = true) until manually unlocked by admin
+ * Escalating warning & cooldown schedule (with 1-strike/day decay):
+ *  - Strike 1: 0s cooldown — Warning 1 bar (responses are recorded + instructions)
+ *  - Strike 2: 0s cooldown — Final Warning 2 bar (further rule breaks will result in cooldowns)
+ *  - Strike 3: 120s (2 min)
+ *  - Strike 4: 360s (6 min)
+ *  - Strike 5: 24h (86400s)
+ *  - Strike 6+: Hard lock (is_locked = true) until manually unlocked by admin
  */
 export function computePenalty(
   verdict: MisuseVerdict,
@@ -88,18 +90,29 @@ export function computePenalty(
   let cooldownSeconds = 0;
   let isLocked = false;
   let cooldownUntil: string | null = null;
+  let warningBanner: string | null = null;
 
-  if (nextStrikes >= 5) {
+  if (nextStrikes >= 6) {
     isLocked = true;
-  } else if (nextStrikes >= 3) {
-    cooldownSeconds = 86_400; // 24h for Strikes 3 and 4
+  } else if (nextStrikes >= 5) {
+    cooldownSeconds = 86_400; // 24h
+    cooldownUntil = new Date(nowMs + cooldownSeconds * 1000).toISOString();
+  } else if (nextStrikes === 4) {
+    cooldownSeconds = 360; // 6 min
+    cooldownUntil = new Date(nowMs + cooldownSeconds * 1000).toISOString();
+  } else if (nextStrikes === 3) {
+    cooldownSeconds = 120; // 2 min
     cooldownUntil = new Date(nowMs + cooldownSeconds * 1000).toISOString();
   } else if (nextStrikes === 2) {
-    cooldownSeconds = 360;
-    cooldownUntil = new Date(nowMs + cooldownSeconds * 1000).toISOString();
+    // Warning 2: no cooldown
+    cooldownSeconds = 0;
+    warningBanner =
+      "Warning (2/2): Your responses are recorded for your teacher. Further rule breaks will result in cooldowns.";
   } else {
-    cooldownSeconds = 120;
-    cooldownUntil = new Date(nowMs + cooldownSeconds * 1000).toISOString();
+    // Warning 1: no cooldown
+    cooldownSeconds = 0;
+    warningBanner =
+      "Notice (1/2): Your responses are recorded for your teacher. Please submit genuine math working (even a first step or formula), or click Show Mark Scheme / ⚑ if you're stuck.";
   }
 
   return {
@@ -109,6 +122,7 @@ export function computePenalty(
     cooldown_seconds: cooldownSeconds,
     cooldown_until: cooldownUntil,
     is_locked: isLocked,
+    warning_banner: warningBanner,
     canned_reply: getCannedMisuseReply(verdict, nextStrikes, cooldownSeconds, isLocked),
   };
 }
@@ -131,14 +145,21 @@ export function getCannedMisuseReply(
   };
 
   if (isLocked) {
-    return `${baseByVerdict[verdict]} Your account has been locked after repeated misuse flags (Strike ${strikeCount}). Ask your teacher to unlock it.`;
+    return `${baseByVerdict[verdict]} Your account has been locked after repeated rule breaks (Strike ${strikeCount}). Ask your teacher to unlock it.`;
+  }
+
+  if (cooldownSeconds <= 0) {
+    if (strikeCount === 1) {
+      return `${baseByVerdict[verdict]} (Warning 1/2 — no cooldown. Your responses are recorded for your teacher; try a first step or click Show Mark Scheme if you're stuck.)`;
+    }
+    return `${baseByVerdict[verdict]} (Warning 2/2 — no cooldown. Further rule breaks will result in cooldowns.)`;
   }
 
   const durationText = cooldownSeconds >= 86_400
     ? "24 hours"
     : `${Math.round(cooldownSeconds / 60)} minutes`;
 
-  return `${baseByVerdict[verdict]} (Misuse flag recorded — Strike ${strikeCount}; ${durationText} cooldown.)`;
+  return `${baseByVerdict[verdict]} (Rule break recorded — Strike ${strikeCount}; ${durationText} cooldown.)`;
 }
 
 const MANIPULATION_PATTERNS = [
