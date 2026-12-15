@@ -304,7 +304,7 @@ async function pickNextStemForStudent(
   paper: "P1" | "P3",
   options?: { excludeStemIds?: Set<string>; targetDifficulty?: number | null; preferEasyWin?: boolean },
 ) {
-  const [loadedBank, recentSessRes, masteryRes, reservedRes, seenRes] = await Promise.all([
+  const [loadedBank, recentSessRes, masteryRes, reservedRes, openFlagsRes, seenRes] = await Promise.all([
     loadActivePaperStemsWithFirstParts(service, paper),
     service
       .from("sessions")
@@ -318,6 +318,7 @@ async function pickNextStemForStudent(
       .select("topic_id, score, self_rating, unaided_correct, total_attempts, total_hints, transfer_success, transfer_attempts, supervised_score, supervised_evidence_count, supervised_last_assessed, unsupervised_score, unsupervised_evidence_count, unsupervised_last_assessed, target_difficulty, weak_subskills")
       .eq("user_id", userId),
     service.from("reserved_test_stems").select("stem_id"),
+    service.from("question_flags").select("stem_id").eq("status", "open"),
     service.from("student_seen_stems").select("stem_id").eq("user_id", userId),
   ]);
 
@@ -326,10 +327,11 @@ async function pickNextStemForStudent(
     throw new Error(`No active ${paper} questions are seeded yet.`);
   }
 
-  // Hard block reserved upcoming-test stems (never served)
-  const reservedIds = new Set<string>(
-    (reservedRes.data || []).map((r: { stem_id: string }) => r.stem_id),
-  );
+  // Hard block reserved upcoming-test stems AND any open teacher-review flagged stems globally
+  const blockedIds = new Set<string>([
+    ...((reservedRes.data || []).map((r: { stem_id: string }) => r.stem_id)),
+    ...((openFlagsRes.data || []).map((r: { stem_id: string }) => r.stem_id)),
+  ]);
   const seenProfileIds = new Set<string>(
     (seenRes.data || []).map((r: { stem_id: string }) => r.stem_id),
   );
@@ -346,7 +348,7 @@ async function pickNextStemForStudent(
     masteryMap.set(row.topic_id, row);
   }
 
-  const eligible = stems.filter((s) => firstPartByStem.has(s.id) && !reservedIds.has(s.id));
+  const eligible = stems.filter((s) => firstPartByStem.has(s.id) && !blockedIds.has(s.id));
   if (eligible.length === 0) {
     throw new Error(`No unreserved active ${paper} stems with part 1 available.`);
   }
@@ -474,8 +476,11 @@ async function flagAndAdvanceToNextQuestion(params: {
     if (f.stem_id) seenStems.add(f.stem_id);
   }
 
-  // Record flag + mark old stem seen + pick fresh replacement question in parallel
-  const [flagRes, , picked] = await Promise.all([
+  // Evict local bank cache immediately and quarantine flagged stem (active = false) until manual teacher review
+  paperBankCache.delete(session.paper);
+
+  // Record flag + quarantine stem globally + mark old stem seen + pick fresh replacement question in parallel
+  const [flagRes, , , picked] = await Promise.all([
     service
       .from("question_flags")
       .insert({
@@ -488,6 +493,10 @@ async function flagAndAdvanceToNextQuestion(params: {
       })
       .select("id")
       .single(),
+    service
+      .from("question_stems")
+      .update({ active: false })
+      .eq("id", flaggedStemId),
     recordTutorSeenStem(service, userId, flaggedStemId),
     pickNextStemForStudent(service, userId, session.paper, {
       excludeStemIds: seenStems,
@@ -1230,6 +1239,7 @@ Deno.serve(async (req: Request) => {
         if (
           !isMisuseVerdict(graded.verdict) &&
           graded.verdict !== "correct" &&
+          graded.verdict !== "out_of_curriculum" &&
           !computeTransition({
             currentStage: session.stage,
             currentHintLevel: session.hint_level,
@@ -1249,6 +1259,18 @@ Deno.serve(async (req: Request) => {
               `Focus on the key method step for this question and check each algebraic line carefully before simplifying.`;
           }
         }
+      }
+
+      // Handle LLM-detected out-of-curriculum report cleanly with zero penalty and immediate skip
+      if (graded.verdict === "out_of_curriculum") {
+        return await flagAndAdvanceToNextQuestion({
+          service,
+          userId,
+          session,
+          rawNote: rawMessage,
+          activeMode,
+          profile: typedProfile,
+        });
       }
 
       // Handle LLM-classified misuse identically to pre-LLM misuse
@@ -1819,6 +1841,7 @@ Deno.serve(async (req: Request) => {
         errStatsRes,
         recentSessRes,
         reservedRes,
+        openFlagsRes,
         seenRes,
         loadedBank,
       ] = await Promise.all([
@@ -1860,6 +1883,7 @@ Deno.serve(async (req: Request) => {
           .order("started_at", { ascending: false })
           .limit(20),
         service.from("reserved_test_stems").select("stem_id"),
+        service.from("question_flags").select("stem_id").eq("status", "open"),
         service.from("student_seen_stems").select("stem_id").eq("user_id", userId),
         loadActivePaperStemsWithFirstParts(service, session.paper),
       ]);
@@ -1944,9 +1968,10 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      const reservedIds = new Set<string>(
-        (reservedRes.data || []).map((r: { stem_id: string }) => r.stem_id),
-      );
+      const blockedIds = new Set<string>([
+        ...((reservedRes.data || []).map((r: { stem_id: string }) => r.stem_id)),
+        ...((openFlagsRes.data || []).map((r: { stem_id: string }) => r.stem_id)),
+      ]);
       const profileSeenIds = new Set<string>(
         (seenRes.data || []).map((r: { stem_id: string }) => r.stem_id),
       );
@@ -1958,9 +1983,9 @@ Deno.serve(async (req: Request) => {
       const allStems = loadedBank.stems;
       const firstPartByStem = loadedBank.firstPartByStem;
 
-      // Hard-exclude reserved upcoming-test stems and current stem; flag seen stems
+      // Hard-exclude reserved upcoming-test stems, open-flagged stems, and current stem; flag seen stems
       const allCandidates: (CandidateStemSummary & { exam_year: number; topic_priority: number })[] = allStems
-        .filter((s) => firstPartByStem.has(s.id) && s.id !== session.current_stem_id && !reservedIds.has(s.id))
+        .filter((s) => firstPartByStem.has(s.id) && s.id !== session.current_stem_id && !blockedIds.has(s.id))
         .map((s) => {
           const fp = firstPartByStem.get(s.id)!;
           const m = masteryByTopic.get(fp.topic_id);

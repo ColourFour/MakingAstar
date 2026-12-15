@@ -195,12 +195,13 @@ const OFF_TOPIC_PATTERNS = [
 ];
 
 const OUT_OF_CURRICULUM_PATTERNS = [
-  /\b(not|isn['’]?t|isnt|aren['’]?t|arent|wasn['’]?t|wasnt|no\s+longer)\s+(part\s+of\s+|in\s+|on\s+)?(the\s+|our\s+|this\s+)?(curriculum|syllabus|course|p1|p3|paper\s*[13]|exam)\b/i,
-  /\b(out\s+of|off|removed\s+from|dropped\s+from|outside)\s+(the\s+|our\s+)?(curriculum|syllabus)\b/i,
+  /\b(not|isn['’]?t|isnt|aren['’]?t|arent|wasn['’]?t|wasnt|no\s+longer)\s+(part\s+of\s+|in\s+|on\s+|within\s+|covered\s+in\s+|tested\s+(in|on)\s+)?(the\s+|our\s+|this\s+)?(scope\s+of\s+(the\s+|our\s+)?)?(curriculum|syllabus|course|p1|p3|paper\s*[13]|exam)\b/i,
+  /\b(out\s+of|outside|off|beyond|removed\s+from|dropped\s+from)\s+(the\s+|our\s+|this\s+)?(scope\s+of\s+(the\s+|our\s+)?)?(curriculum|syllabus|course|exam)\b/i,
   /\bold\s+(curriculum|syllabus)\b/i,
   /\bwrong\s+(paper|course|syllabus|curriculum|level)\b/i,
+  /\b(not|no\s+longer)\s+tested\b/i,
   /\b(we\s+)?(haven['’]?t|havent|have\s+not|didn['’]?t|didnt|did\s+not|never)\s+(learned|learnt|covered|studied|done|been\s+taught)\s+(this|that|it)\b/i,
-  /\b(flag|report|skip)\s+(this\s+)?(question|problem)\s*(as\s+)?(not\s+in|out\s+of|off)?\s*(the\s+)?(curriculum|syllabus)?\b/i,
+  /\b(flag|report|skip)\s+(this\s+)?(question|problem)\s*(as\s+)?(not\s+in|out\s+of|outside|off)?\s*(the\s+)?(scope\s+of\s+(the\s+)?)?(curriculum|syllabus)?\b/i,
 ];
 
 /**
