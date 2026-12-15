@@ -481,12 +481,21 @@ async function callDeepSeekJson<T>(
       costMicroRmb,
     };
   } finally {
-    await service.rpc("tutor_budget_settle", {
-      p_call_id: callId,
-      p_actual_micro_rmb: costMicroRmb,
-      p_prompt_tokens: promptTokens,
-      p_completion_tokens: completionTokens,
-    });
+    const settlePromise = service
+      .rpc("tutor_budget_settle", {
+        p_call_id: callId,
+        p_actual_micro_rmb: costMicroRmb,
+        p_prompt_tokens: promptTokens,
+        p_completion_tokens: completionTokens,
+      })
+      .then(() => undefined, () => undefined);
+    // deno-lint-ignore no-explicit-any
+    const edgeRt = (globalThis as any).EdgeRuntime;
+    if (edgeRt && typeof edgeRt.waitUntil === "function") {
+      edgeRt.waitUntil(settlePromise);
+    } else {
+      await settlePromise;
+    }
   }
 }
 

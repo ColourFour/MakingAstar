@@ -16,6 +16,10 @@ export interface MasteryUpdateInput {
   revealedWorkedSolution: boolean;
   isTransferStem: boolean;
   errorType: LearnerErrorType | null;
+  // Optional pre-fetched mastery row to avoid a duplicate SELECT round-trip
+  // deno-lint-ignore no-explicit-any
+  existingMastery?: any | null;
+  hasPreloadedMastery?: boolean;
 }
 
 export interface MasteryUpdateResult {
@@ -96,12 +100,30 @@ export async function updateMasteryAndErrors(
     return null;
   }
 
-  const { data: existing } = await service
-    .from("mastery")
-    .select("*")
-    .eq("user_id", input.userId)
-    .eq("topic_id", input.topicId)
-    .maybeSingle();
+  const shouldRecordError = Boolean(input.errorType && input.verdict !== "correct");
+
+  const [masteryFetchRes, errFetchRes] = await Promise.all([
+    input.hasPreloadedMastery
+      ? Promise.resolve({ data: input.existingMastery ?? null })
+      : service
+          .from("mastery")
+          .select("*")
+          .eq("user_id", input.userId)
+          .eq("topic_id", input.topicId)
+          .maybeSingle(),
+    shouldRecordError
+      ? service
+          .from("learner_error_stats")
+          .select("occurrences")
+          .eq("user_id", input.userId)
+          .eq("topic_id", input.topicId)
+          .eq("error_type", input.errorType)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  const existing = masteryFetchRes?.data ?? null;
+  const errRow = errFetchRes?.data ?? null;
 
   const prevScore = existing ? Number(existing.score) : 5.0;
   const unaided =
@@ -147,75 +169,57 @@ export async function updateMasteryAndErrors(
   }
 
   // Strictly write ONLY tutor-writable columns (never overwrite teacher-owned supervised_*)
-  if (existing) {
-    const { error: mastErr } = await service
-      .from("mastery")
-      .update({
+  const masteryWritePromise = existing
+    ? service
+        .from("mastery")
+        .update({
+          score: newScore,
+          unaided_correct: (existing.unaided_correct ?? 0) + (unaided ? 1 : 0),
+          total_attempts: (existing.total_attempts ?? 0) + 1,
+          total_hints: (existing.total_hints ?? 0) + (input.hintLevelGiven > 0 ? 1 : 0),
+          transfer_success: (existing.transfer_success ?? 0) + incTransferSuccess,
+          transfer_attempts: (existing.transfer_attempts ?? 0) + incTransferAttempt,
+          unsupervised_score: nextUnsupScore,
+          unsupervised_evidence_count: nextUnsupCnt,
+          unsupervised_last_assessed: nextUnsupDate,
+        })
+        .eq("user_id", input.userId)
+        .eq("topic_id", input.topicId)
+    : service.from("mastery").insert({
+        user_id: input.userId,
+        topic_id: input.topicId,
         score: newScore,
-        unaided_correct: (existing.unaided_correct ?? 0) + (unaided ? 1 : 0),
-        total_attempts: (existing.total_attempts ?? 0) + 1,
-        total_hints: (existing.total_hints ?? 0) + (input.hintLevelGiven > 0 ? 1 : 0),
-        transfer_success: (existing.transfer_success ?? 0) + incTransferSuccess,
-        transfer_attempts: (existing.transfer_attempts ?? 0) + incTransferAttempt,
+        self_rating: null,
+        unaided_correct: unaided ? 1 : 0,
+        total_attempts: 1,
+        total_hints: input.hintLevelGiven > 0 ? 1 : 0,
+        transfer_success: incTransferSuccess,
+        transfer_attempts: incTransferAttempt,
         unsupervised_score: nextUnsupScore,
         unsupervised_evidence_count: nextUnsupCnt,
         unsupervised_last_assessed: nextUnsupDate,
-      })
-      .eq("user_id", input.userId)
-      .eq("topic_id", input.topicId);
+      });
 
-    if (mastErr) {
-      throw new Error(`Failed to update mastery: ${mastErr.message}`);
-    }
-  } else {
-    const { error: mastErr } = await service.from("mastery").insert({
-      user_id: input.userId,
-      topic_id: input.topicId,
-      score: newScore,
-      self_rating: null,
-      unaided_correct: unaided ? 1 : 0,
-      total_attempts: 1,
-      total_hints: input.hintLevelGiven > 0 ? 1 : 0,
-      transfer_success: incTransferSuccess,
-      transfer_attempts: incTransferAttempt,
-      unsupervised_score: nextUnsupScore,
-      unsupervised_evidence_count: nextUnsupCnt,
-      unsupervised_last_assessed: nextUnsupDate,
-    });
-
-    if (mastErr) {
-      throw new Error(`Failed to insert mastery: ${mastErr.message}`);
-    }
-  }
-
-  let recordedError: LearnerErrorType | null = null;
-  if (input.errorType && input.verdict !== "correct") {
-    recordedError = input.errorType;
-    const { data: errRow } = await service
-      .from("learner_error_stats")
-      .select("occurrences")
-      .eq("user_id", input.userId)
-      .eq("topic_id", input.topicId)
-      .eq("error_type", input.errorType)
-      .maybeSingle();
-
-    const nextOcc = (errRow?.occurrences ?? 0) + 1;
-    const { error: errUp } = await service
-      .from("learner_error_stats")
-      .upsert(
+  const recordedError: LearnerErrorType | null = shouldRecordError ? input.errorType : null;
+  const errWritePromise = shouldRecordError
+    ? service.from("learner_error_stats").upsert(
         {
           user_id: input.userId,
           topic_id: input.topicId,
           error_type: input.errorType,
-          occurrences: nextOcc,
+          occurrences: (errRow?.occurrences ?? 0) + 1,
           last_seen_at: new Date().toISOString(),
         },
         { onConflict: "user_id,topic_id,error_type" },
-      );
+      )
+    : Promise.resolve({ error: null });
 
-    if (errUp) {
-      throw new Error(`Failed to update learner_error_stats: ${errUp.message}`);
-    }
+  const [mastWriteRes, errWriteRes] = await Promise.all([masteryWritePromise, errWritePromise]);
+  if (mastWriteRes?.error) {
+    throw new Error(`Failed to save mastery: ${mastWriteRes.error.message}`);
+  }
+  if (errWriteRes?.error) {
+    throw new Error(`Failed to update learner_error_stats: ${errWriteRes.error.message}`);
   }
 
   return {

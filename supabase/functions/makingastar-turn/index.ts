@@ -93,8 +93,65 @@ interface ActiveStemInfo {
   paper: "P1" | "P3";
   source_ref: string;
   prompt_text: string;
+  question_image_url: string | null;
+  diagram_url: string | null;
   total_marks: number;
   exam_year: number | null;
+}
+
+// Module-level reusable Supabase clients (keep HTTP/2 connections warm across invocations)
+// deno-lint-ignore no-explicit-any
+let cachedAuthClient: any = null;
+// deno-lint-ignore no-explicit-any
+let cachedServiceClient: any = null;
+let cachedEnvKey = "";
+
+function getSupabaseClients(supabaseUrl: string, anonKey: string, serviceKey: string) {
+  const key = `${supabaseUrl}|${anonKey.slice(0, 12)}|${serviceKey.slice(0, 12)}`;
+  if (cachedAuthClient && cachedServiceClient && cachedEnvKey === key) {
+    return { authClient: cachedAuthClient, service: cachedServiceClient };
+  }
+  cachedAuthClient = createClient(supabaseUrl, anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  cachedServiceClient = createClient(supabaseUrl, serviceKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  cachedEnvKey = key;
+  return { authClient: cachedAuthClient, service: cachedServiceClient };
+}
+
+// Per-isolate 5-minute TTL caches for static exam-bank metadata (reserved_test_stems stays live-fetched)
+const STATIC_CACHE_TTL_MS = 5 * 60 * 1000;
+const paperBankCache = new Map<
+  "P1" | "P3",
+  { expiresAt: number; data: { stems: ActiveStemInfo[]; firstPartByStem: Map<string, PartInfo> } }
+>();
+const paperTopicsCache = new Map<
+  "P1" | "P3",
+  { expiresAt: number; data: { id: string; name: string; sort_order: number }[] }
+>();
+
+// deno-lint-ignore no-explicit-any
+async function loadActiveTopicsForPaper(
+  // deno-lint-ignore no-explicit-any
+  service: any,
+  paper: "P1" | "P3",
+): Promise<{ id: string; name: string; sort_order: number }[]> {
+  const cached = paperTopicsCache.get(paper);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+  const { data, error } = await service
+    .from("topics")
+    .select("id, name, sort_order")
+    .eq("paper", paper)
+    .eq("active", true)
+    .order("sort_order", { ascending: true });
+  if (error) throw new Error(`Failed to load ${paper} topics: ${error.message}`);
+  const list = (data || []) as { id: string; name: string; sort_order: number }[];
+  paperTopicsCache.set(paper, { expiresAt: Date.now() + STATIC_CACHE_TTL_MS, data: list });
+  return list;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -103,6 +160,11 @@ async function loadActivePaperStemsWithFirstParts(
   service: any,
   paper: "P1" | "P3",
 ): Promise<{ stems: ActiveStemInfo[]; firstPartByStem: Map<string, PartInfo> }> {
+  const cached = paperBankCache.get(paper);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
   const stems: ActiveStemInfo[] = [];
   const firstPartByStem = new Map<string, PartInfo>();
   const pageSize = 1000;
@@ -111,7 +173,7 @@ async function loadActivePaperStemsWithFirstParts(
     const { data, error } = await service
       .from("question_parts")
       .select(
-        "id, stem_id, part_label, part_order, topic_id, prompt_text, difficulty, marks, question_stems!inner(id, paper, source_ref, prompt_text, total_marks, exam_year, active)",
+        "id, stem_id, part_label, part_order, topic_id, prompt_text, difficulty, marks, question_stems!inner(id, paper, source_ref, prompt_text, question_image_url, diagram_url, total_marks, exam_year, active)",
       )
       .eq("part_order", 1)
       .eq("question_stems.paper", paper)
@@ -129,6 +191,8 @@ async function loadActivePaperStemsWithFirstParts(
         paper: s.paper,
         source_ref: s.source_ref,
         prompt_text: s.prompt_text,
+        question_image_url: s.question_image_url ?? null,
+        diagram_url: s.diagram_url ?? null,
         total_marks: Number(s.total_marks ?? 0),
         exam_year: s.exam_year != null ? Number(s.exam_year) : null,
       });
@@ -146,7 +210,9 @@ async function loadActivePaperStemsWithFirstParts(
     if (rows.length < pageSize) break;
   }
 
-  return { stems, firstPartByStem };
+  const result = { stems, firstPartByStem };
+  paperBankCache.set(paper, { expiresAt: Date.now() + STATIC_CACHE_TTL_MS, data: result });
+  return result;
 }
 
 interface MasteryRowLite {
@@ -408,74 +474,52 @@ async function flagAndAdvanceToNextQuestion(params: {
     if (f.stem_id) seenStems.add(f.stem_id);
   }
 
-  // Record flag for teacher review + mark stem seen for this student (no strike, no mastery penalty)
-  const { data: flagRow, error: flagErr } = await service
-    .from("question_flags")
-    .insert({
-      stem_id: flaggedStemId,
-      user_id: userId,
-      session_id: session.id,
-      reason: "not_in_curriculum",
-      student_note: rawNote.slice(0, 500),
-      status: "open",
-    })
-    .select("id")
-    .single();
+  // Record flag + mark old stem seen + pick fresh replacement question in parallel
+  const [flagRes, , picked] = await Promise.all([
+    service
+      .from("question_flags")
+      .insert({
+        stem_id: flaggedStemId,
+        user_id: userId,
+        session_id: session.id,
+        reason: "not_in_curriculum",
+        student_note: rawNote.slice(0, 500),
+        status: "open",
+      })
+      .select("id")
+      .single(),
+    recordTutorSeenStem(service, userId, flaggedStemId),
+    pickNextStemForStudent(service, userId, session.paper, {
+      excludeStemIds: seenStems,
+      preferEasyWin: true,
+    }),
+  ]);
 
-  if (flagErr) {
-    return jsonResponse({ error: `Could not record question flag: ${flagErr.message}` }, 500);
+  if (flagRes.error) {
+    return jsonResponse({ error: `Could not record question flag: ${flagRes.error.message}` }, 500);
   }
+  const flagRow = flagRes.data;
+  const { stem: nextStem, firstPart: nextFirstPart } = picked;
 
-  await recordTutorSeenStem(service, userId, flaggedStemId);
-
-  // Pick a fresh replacement question immediately
-  const { stem: nextStem, firstPart: nextFirstPart } = await pickNextStemForStudent(
-    service,
-    userId,
-    session.paper,
-    { excludeStemIds: seenStems, preferEasyWin: true },
-  );
-  await recordTutorSeenStem(service, userId, nextStem.id);
-
-  const [{ data: nextTopicRow }, { data: nextPartsData }] = await Promise.all([
-    service.from("topics").select("name").eq("id", nextFirstPart.topic_id).maybeSingle(),
+  const [, topicsList, { data: nextPartsData }] = await Promise.all([
+    recordTutorSeenStem(service, userId, nextStem.id),
+    loadActiveTopicsForPaper(service, session.paper),
     service
       .from("question_parts")
-      .select("part_label, part_order, marks")
+      .select("id, stem_id, part_label, part_order, topic_id, prompt_text, part_image_url, difficulty, marks")
       .eq("stem_id", nextStem.id)
       .order("part_order", { ascending: true }),
   ]);
 
   const nextStemParts = (nextPartsData || []).length > 0
-    ? (nextPartsData as { part_label: string; marks: number }[])
-    : [{ part_label: nextFirstPart.part_label, marks: nextFirstPart.marks }];
+    ? nextPartsData
+    : [nextFirstPart];
   const nextTotalMarks =
-    nextStemParts.reduce((sum, p) => sum + Number(p.marks || 0), 0) ||
+    nextStemParts.reduce((sum: number, p: { marks?: number }) => sum + Number(p.marks || 0), 0) ||
     nextStem.total_marks ||
     nextFirstPart.marks;
-  const nextTopicName = nextTopicRow?.name ?? `${session.paper} Practice`;
-
-  const { data: updatedSession, error: upSessErr } = await service
-    .from("sessions")
-    .update({
-      title: `${nextStem.source_ref}${nextTopicName ? ` · ${nextTopicName}` : ""}`,
-      stage: "attempt",
-      is_transfer: false,
-      selection_strategy: "easy_win",
-      current_stem_id: nextStem.id,
-      current_part_id: nextFirstPart.id,
-      hint_level: 0,
-      attempts_on_part: 0,
-      prior_part_context: [],
-      state_summary: `Paper ${session.paper}, Stem ${nextStem.source_ref} (after flagging ${oldSourceRef} as not in curriculum).`,
-    })
-    .eq("id", session.id)
-    .select("*")
-    .single();
-
-  if (upSessErr) {
-    return jsonResponse({ error: `Could not advance after flagging: ${upSessErr.message}` }, 500);
-  }
+  const nextTopicName =
+    topicsList.find((t) => t.id === nextFirstPart.topic_id)?.name ?? `${session.paper} Practice`;
 
   const flagAckReply =
     `Thanks for letting us know — I've flagged **${oldSourceRef}** for your teacher to review and moved you to a fresh question (no penalty).`;
@@ -484,46 +528,72 @@ async function flagAndAdvanceToNextQuestion(params: {
     parts: nextStemParts,
   });
 
-  const { error: insErr } = await service.from("turns").insert([
-    {
-      session_id: session.id,
-      user_id: userId,
-      turn_index: maxTurnIdx + 1,
-      stem_id: flaggedStemId,
-      part_id: session.current_part_id,
-      stage_before: session.stage,
-      stage_after: "summary",
-      student_message: rawNote,
-      tutor_reply: flagAckReply,
-      verdict: "system",
-      awarded_marks: 0,
-      max_marks: 0,
-      marks_breakdown: [],
-      hint_level_given: 0,
-      is_flagged: true,
-      flag_reason: "not_in_curriculum",
-    },
-    {
-      session_id: session.id,
-      user_id: userId,
-      turn_index: maxTurnIdx + 2,
-      stem_id: nextStem.id,
-      part_id: nextFirstPart.id,
-      stage_before: "summary",
-      stage_after: "attempt",
-      student_message: "",
-      tutor_reply: nextOpeningReply,
-      verdict: "system",
-      awarded_marks: 0,
-      max_marks: nextTotalMarks,
-      marks_breakdown: [],
-      hint_level_given: 0,
-      is_flagged: false,
-    },
+  const [upSessRes, insTurnsRes] = await Promise.all([
+    service
+      .from("sessions")
+      .update({
+        title: `${nextStem.source_ref}${nextTopicName ? ` · ${nextTopicName}` : ""}`,
+        stage: "attempt",
+        is_transfer: false,
+        selection_strategy: "easy_win",
+        current_stem_id: nextStem.id,
+        current_part_id: nextFirstPart.id,
+        hint_level: 0,
+        attempts_on_part: 0,
+        prior_part_context: [],
+        state_summary: `Paper ${session.paper}, Stem ${nextStem.source_ref} (after flagging ${oldSourceRef} as not in curriculum).`,
+      })
+      .eq("id", session.id)
+      .select("*")
+      .single(),
+    service
+      .from("turns")
+      .insert([
+        {
+          session_id: session.id,
+          user_id: userId,
+          turn_index: maxTurnIdx + 1,
+          stem_id: flaggedStemId,
+          part_id: session.current_part_id,
+          stage_before: session.stage,
+          stage_after: "summary",
+          student_message: rawNote,
+          tutor_reply: flagAckReply,
+          verdict: "system",
+          awarded_marks: 0,
+          max_marks: 0,
+          marks_breakdown: [],
+          hint_level_given: 0,
+          is_flagged: true,
+          flag_reason: "not_in_curriculum",
+        },
+        {
+          session_id: session.id,
+          user_id: userId,
+          turn_index: maxTurnIdx + 2,
+          stem_id: nextStem.id,
+          part_id: nextFirstPart.id,
+          stage_before: "summary",
+          stage_after: "attempt",
+          student_message: "",
+          tutor_reply: nextOpeningReply,
+          verdict: "system",
+          awarded_marks: 0,
+          max_marks: nextTotalMarks,
+          marks_breakdown: [],
+          hint_level_given: 0,
+          is_flagged: false,
+        },
+      ])
+      .select("*")
+      .order("turn_index", { ascending: true }),
   ]);
 
-  if (insErr) {
-    return jsonResponse({ error: `Could not record flagged transition: ${insErr.message}` }, 500);
+  if (upSessRes.error) {
+    return jsonResponse({ error: `Could not advance after flagging: ${upSessRes.error.message}` }, 500);
+  }
+  if (insTurnsRes.error) {
+    return jsonResponse({ error: `Could not record flagged transition: ${insTurnsRes.error.message}` }, 500);
   }
 
   return jsonResponse({
@@ -533,7 +603,10 @@ async function flagAndAdvanceToNextQuestion(params: {
     flag_id: flagRow?.id ?? null,
     flagged_stem_id: flaggedStemId,
     next_stem_id: nextStem.id,
-    session: updatedSession,
+    session: upSessRes.data,
+    turns: insTurnsRes.data || [],
+    next_stem: nextStem,
+    next_parts: nextStemParts,
     profile,
   });
 }
@@ -547,12 +620,8 @@ async function createNewSessionWithOpeningTurn(
   isDiagnostic: boolean,
 ) {
   // Open every session with an approachable ("easy win") entry question on their top gap topic
-  const { stem, firstPart } = await pickNextStemForStudent(service, profile.id, paper, {
-    preferEasyWin: true,
-  });
-  await recordTutorSeenStem(service, profile.id, stem.id);
-
-  const [{ data: lastSession }, { data: topicRow }, { data: stemPartsData }] = await Promise.all([
+  const [picked, lastSessionRes, topicsList] = await Promise.all([
+    pickNextStemForStudent(service, profile.id, paper, { preferEasyWin: true }),
     service
       .from("sessions")
       .select("session_number")
@@ -560,26 +629,31 @@ async function createNewSessionWithOpeningTurn(
       .order("session_number", { ascending: false })
       .limit(1)
       .maybeSingle(),
-    service
-      .from("topics")
-      .select("name")
-      .eq("id", firstPart.topic_id)
-      .maybeSingle(),
+    loadActiveTopicsForPaper(service, paper),
+  ]);
+  const { stem, firstPart } = picked;
+  const lastSession = lastSessionRes.data;
+
+  const [, { data: stemPartsData }] = await Promise.all([
+    recordTutorSeenStem(service, profile.id, stem.id),
     service
       .from("question_parts")
-      .select("part_label, part_order, marks")
+      .select("id, stem_id, part_label, part_order, topic_id, prompt_text, part_image_url, difficulty, marks")
       .eq("stem_id", stem.id)
       .order("part_order", { ascending: true }),
   ]);
 
   const nextNum = (lastSession?.session_number ?? 0) + 1;
   const stemParts = (stemPartsData || []).length > 0
-    ? (stemPartsData as { part_label: string; marks: number }[])
-    : [{ part_label: firstPart.part_label, marks: firstPart.marks }];
+    ? stemPartsData
+    : [firstPart];
   const totalStemMarks =
-    stemParts.reduce((sum, p) => sum + Number(p.marks || 0), 0) || stem.total_marks || firstPart.marks;
+    stemParts.reduce((sum: number, p: { marks?: number }) => sum + Number(p.marks || 0), 0) ||
+    stem.total_marks ||
+    firstPart.marks;
+  const topicName = topicsList.find((t) => t.id === firstPart.topic_id)?.name ?? "";
 
-  const title = `${stem.source_ref}${topicRow?.name ? ` · ${topicRow.name}` : ""}`;
+  const title = `${stem.source_ref}${topicName ? ` · ${topicName}` : ""}`;
 
   const { data: session, error: sessErr } = await service
     .from("sessions")
@@ -603,30 +677,39 @@ async function createNewSessionWithOpeningTurn(
   if (sessErr) throw new Error(`Failed to create session: ${sessErr.message}`);
 
   const openingReply = buildPngOnlyOpeningReply({
-    topicName: topicRow?.name ?? `${paper} Practice`,
+    topicName: topicName || `${paper} Practice`,
     parts: stemParts,
   });
 
-  const { error: turnErr } = await service.from("turns").insert({
-    session_id: session.id,
-    user_id: profile.id,
-    turn_index: 1,
-    stem_id: stem.id,
-    part_id: firstPart.id,
-    stage_before: isDiagnostic ? "diagnose" : "attempt",
-    stage_after: "attempt",
-    student_message: "",
-    tutor_reply: openingReply,
-    verdict: "system",
-    awarded_marks: 0,
-    max_marks: totalStemMarks,
-    marks_breakdown: [],
-    hint_level_given: 0,
-    is_flagged: false,
-  });
+  const { data: openingTurn, error: turnErr } = await service
+    .from("turns")
+    .insert({
+      session_id: session.id,
+      user_id: profile.id,
+      turn_index: 1,
+      stem_id: stem.id,
+      part_id: firstPart.id,
+      stage_before: isDiagnostic ? "diagnose" : "attempt",
+      stage_after: "attempt",
+      student_message: "",
+      tutor_reply: openingReply,
+      verdict: "system",
+      awarded_marks: 0,
+      max_marks: totalStemMarks,
+      marks_breakdown: [],
+      hint_level_given: 0,
+      is_flagged: false,
+    })
+    .select("*")
+    .single();
 
   if (turnErr) throw new Error(`Failed to insert opening turn: ${turnErr.message}`);
-  return session as SessionRow;
+  return {
+    session: session as SessionRow,
+    openingTurn,
+    stem,
+    parts: stemParts,
+  };
 }
 
 Deno.serve(async (req: Request) => {
@@ -651,18 +734,26 @@ Deno.serve(async (req: Request) => {
     }
     const jwt = authHeader.slice(7).trim();
 
-    const authClient = createClient(supabaseUrl, anonKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const { data: userRes, error: authErr } = await authClient.auth.getUser(jwt);
+    const { authClient, service } = getSupabaseClients(supabaseUrl, anonKey, serviceKey);
+
+    // Run JWT verification and JSON body parsing concurrently
+    const [authResult, bodyResult] = await Promise.all([
+      authClient.auth.getUser(jwt),
+      req.json().then(
+        (b: unknown) => ({ ok: true as const, data: b as Record<string, unknown> }),
+        () => ({ ok: false as const, data: null }),
+      ),
+    ]);
+
+    const { data: userRes, error: authErr } = authResult;
     if (authErr || !userRes?.user) {
       return jsonResponse({ error: "Invalid or expired session" }, 401);
     }
+    if (!bodyResult.ok || !bodyResult.data) {
+      return jsonResponse({ error: "Invalid JSON body" }, 400);
+    }
     const userId = userRes.user.id;
-
-    const service = createClient(supabaseUrl, serviceKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
+    const body = bodyResult.data;
 
     const { data: profile, error: profErr } = await service
       .from("profiles")
@@ -675,14 +766,6 @@ Deno.serve(async (req: Request) => {
     }
 
     const typedProfile = profile as ProfileRow;
-
-    // Parse body
-    let body: Record<string, unknown>;
-    try {
-      body = await req.json();
-    } catch {
-      return jsonResponse({ error: "Invalid JSON body" }, 400);
-    }
 
     const action = String(body.action ?? "");
     const nowMs = Date.now();
@@ -731,23 +814,15 @@ Deno.serve(async (req: Request) => {
         ? (body.ratings as Record<string, unknown>)
         : {};
 
-      const { data: activeTopics, error: topicErr } = await service
-        .from("topics")
-        .select("id")
-        .eq("paper", paper)
-        .eq("active", true);
+      const [activeTopics, { data: existingMastery }] = await Promise.all([
+        loadActiveTopicsForPaper(service, paper),
+        service
+          .from("mastery")
+          .select("topic_id, score, total_attempts")
+          .eq("user_id", userId),
+      ]);
 
-      if (topicErr) {
-        return jsonResponse({ error: `Could not verify topics: ${topicErr.message}` }, 500);
-      }
-
-      const validTopicIds = new Set((activeTopics || []).map((t: { id: string }) => t.id));
-
-      // Preserve any historical Drive score-report priors already seeded in mastery
-      const { data: existingMastery } = await service
-        .from("mastery")
-        .select("topic_id, score, total_attempts")
-        .eq("user_id", userId);
+      const validTopicIds = new Set(activeTopics.map((t) => t.id));
 
       const priorByTopic = new Map<string, { score: number; total_attempts: number }>();
       for (const row of existingMastery || []) {
@@ -774,27 +849,27 @@ Deno.serve(async (req: Request) => {
         });
       }
 
-      if (masteryUpserts.length > 0) {
-        const { error: mastErr } = await service
-          .from("mastery")
-          .upsert(masteryUpserts, { onConflict: "user_id,topic_id" });
-        if (mastErr) {
-          return jsonResponse({ error: `Could not save ratings: ${mastErr.message}` }, 500);
-        }
+      const [mastRes, upProfRes] = await Promise.all([
+        masteryUpserts.length > 0
+          ? service.from("mastery").upsert(masteryUpserts, { onConflict: "user_id,topic_id" })
+          : Promise.resolve({ error: null }),
+        service
+          .from("profiles")
+          .update({ onboarding_completed: true })
+          .eq("id", userId)
+          .select("*")
+          .single(),
+      ]);
+
+      if (mastRes?.error) {
+        return jsonResponse({ error: `Could not save ratings: ${mastRes.error.message}` }, 500);
       }
-
-      const { data: updatedProfile, error: upProfErr } = await service
-        .from("profiles")
-        .update({ onboarding_completed: true })
-        .eq("id", userId)
-        .select("*")
-        .single();
-
-      if (upProfErr) {
-        return jsonResponse({ error: `Could not update profile: ${upProfErr.message}` }, 500);
+      if (upProfRes.error) {
+        return jsonResponse({ error: `Could not update profile: ${upProfRes.error.message}` }, 500);
       }
+      const updatedProfile = upProfRes.data;
 
-      const session = await createNewSessionWithOpeningTurn(
+      const created = await createNewSessionWithOpeningTurn(
         service,
         updatedProfile as ProfileRow,
         paper,
@@ -804,8 +879,11 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({
         ok: true,
         mode: activeMode,
-        session_id: session.id,
-        session,
+        session_id: created.session.id,
+        session: created.session,
+        turn: created.openingTurn,
+        stem: created.stem,
+        parts: created.parts,
         profile: updatedProfile,
       });
     }
@@ -823,12 +901,15 @@ Deno.serve(async (req: Request) => {
           ? requestedPaper
           : typedProfile.course;
 
-      const session = await createNewSessionWithOpeningTurn(service, typedProfile, paper, false);
+      const created = await createNewSessionWithOpeningTurn(service, typedProfile, paper, false);
       return jsonResponse({
         ok: true,
         mode: activeMode,
-        session_id: session.id,
-        session,
+        session_id: created.session.id,
+        session: created.session,
+        turn: created.openingTurn,
+        stem: created.stem,
+        parts: created.parts,
         profile: typedProfile,
       });
     }
@@ -853,16 +934,31 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // Per-user rate limit (15 turns per 10-minute window)
+      // Run rate-limit check, session ownership lookup, and next turn_index concurrently
       const windowStartIso = new Date(nowMs - RATE_LIMIT_WINDOW_MS).toISOString();
-      const { count: recentCount, error: rlErr } = await service
-        .from("turns")
-        .select("id", { count: "exact", head: true })
-        .eq("user_id", userId)
-        .neq("verdict", "system")
-        .gte("created_at", windowStartIso);
+      const [rlRes, sessRes, lastTurnRes] = await Promise.all([
+        service
+          .from("turns")
+          .select("id", { count: "exact", head: true })
+          .eq("user_id", userId)
+          .neq("verdict", "system")
+          .gte("created_at", windowStartIso),
+        service
+          .from("sessions")
+          .select("*")
+          .eq("id", sessionId)
+          .eq("user_id", userId)
+          .maybeSingle(),
+        service
+          .from("turns")
+          .select("turn_index")
+          .eq("session_id", sessionId)
+          .order("turn_index", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      ]);
 
-      if (!rlErr && (recentCount ?? 0) >= RATE_LIMIT_MAX_TURNS) {
+      if (!rlRes.error && (rlRes.count ?? 0) >= RATE_LIMIT_MAX_TURNS) {
         return jsonResponse(
           {
             error: "Rate limit reached. Take a short pause before sending another submission.",
@@ -872,19 +968,11 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // Verify session ownership
-      const { data: sessionRow, error: sessErr } = await service
-        .from("sessions")
-        .select("*")
-        .eq("id", sessionId)
-        .eq("user_id", userId)
-        .maybeSingle();
-
-      if (sessErr || !sessionRow) {
+      if (sessRes.error || !sessRes.data) {
         return jsonResponse({ error: "Session not found" }, 404);
       }
 
-      const session = sessionRow as SessionRow;
+      const session = sessRes.data as SessionRow;
       if (session.stage === "summary" || session.stage === "completed") {
         return jsonResponse({
           error: "This session is complete. Click '+ New Session' for your next question.",
@@ -894,16 +982,7 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "Session has no active question part" }, 400);
       }
 
-      // Compute next turn_index
-      const { data: lastTurn } = await service
-        .from("turns")
-        .select("turn_index")
-        .eq("session_id", session.id)
-        .order("turn_index", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      const nextTurnIndex = (lastTurn?.turn_index ?? 0) + 1;
+      const nextTurnIndex = (lastTurnRes.data?.turn_index ?? 0) + 1;
 
       // 0. Check for out-of-curriculum report BEFORE misuse checks (zero strike, zero mastery penalty)
       if (isOutOfCurriculumReport(rawMessage)) {
@@ -927,40 +1006,41 @@ Deno.serve(async (req: Request) => {
           nowMs,
         );
 
-        const { data: updatedProfile } = await service
-          .from("profiles")
-          .update({
-            strike_count: penalty.new_strike_count,
-            last_strike_at: new Date(nowMs).toISOString(),
-            cooldown_until: penalty.cooldown_until,
-            is_locked: penalty.is_locked,
-          })
-          .eq("id", userId)
-          .select("*")
-          .single();
-
-        const { data: flaggedTurn } = await service
-          .from("turns")
-          .insert({
-            session_id: session.id,
-            user_id: userId,
-            turn_index: nextTurnIndex,
-            stem_id: session.current_stem_id,
-            part_id: session.current_part_id,
-            stage_before: session.stage,
-            stage_after: session.stage,
-            student_message: rawMessage,
-            tutor_reply: penalty.canned_reply,
-            verdict: obviousMisuse,
-            awarded_marks: 0,
-            max_marks: 0,
-            marks_breakdown: [],
-            hint_level_given: 0,
-            is_flagged: true,
-            flag_reason: obviousMisuse,
-          })
-          .select("*")
-          .single();
+        const [{ data: updatedProfile }, { data: flaggedTurn }] = await Promise.all([
+          service
+            .from("profiles")
+            .update({
+              strike_count: penalty.new_strike_count,
+              last_strike_at: new Date(nowMs).toISOString(),
+              cooldown_until: penalty.cooldown_until,
+              is_locked: penalty.is_locked,
+            })
+            .eq("id", userId)
+            .select("*")
+            .single(),
+          service
+            .from("turns")
+            .insert({
+              session_id: session.id,
+              user_id: userId,
+              turn_index: nextTurnIndex,
+              stem_id: session.current_stem_id,
+              part_id: session.current_part_id,
+              stage_before: session.stage,
+              stage_after: session.stage,
+              student_message: rawMessage,
+              tutor_reply: penalty.canned_reply,
+              verdict: obviousMisuse,
+              awarded_marks: 0,
+              max_marks: 0,
+              marks_breakdown: [],
+              hint_level_given: 0,
+              is_flagged: true,
+              flag_reason: obviousMisuse,
+            })
+            .select("*")
+            .single(),
+        ]);
 
         return jsonResponse({
           ok: true,
@@ -1030,12 +1110,32 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "Question data unavailable for this session" }, 500);
       }
 
-      const { data: allSecretsData, error: allSecretsErr } = await service
-        .from("question_part_secrets")
-        .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens, mark_scheme_image_url")
-        .in("part_id", parts.map((p) => p.id));
+      const currentPart = parts.find((p) => p.id === session.current_part_id) ?? parts[0];
 
-      if (allSecretsErr || !allSecretsData || allSecretsData.length === 0) {
+      // Fetch mark-scheme secrets, recurring errors, and full topic mastery row in ONE parallel round-trip
+      const [allSecretsRes, topErrRes, topicMastRes] = await Promise.all([
+        service
+          .from("question_part_secrets")
+          .select("part_id, mark_scheme, final_answer, worked_solution, forbidden_tokens, mark_scheme_image_url")
+          .in("part_id", parts.map((p) => p.id)),
+        service
+          .from("learner_error_stats")
+          .select("error_type, occurrences")
+          .eq("user_id", userId)
+          .eq("topic_id", currentPart.topic_id)
+          .gt("occurrences", 0)
+          .order("occurrences", { ascending: false })
+          .limit(2),
+        service
+          .from("mastery")
+          .select("*")
+          .eq("user_id", userId)
+          .eq("topic_id", currentPart.topic_id)
+          .maybeSingle(),
+      ]);
+
+      const allSecretsData = allSecretsRes.data;
+      if (allSecretsRes.error || !allSecretsData || allSecretsData.length === 0) {
         return jsonResponse({ error: "Question mark scheme unavailable for this session" }, 500);
       }
 
@@ -1044,7 +1144,6 @@ Deno.serve(async (req: Request) => {
         secretByPartId.set(s.part_id, s);
       }
 
-      const currentPart = parts.find((p) => p.id === session.current_part_id) ?? parts[0];
       const primarySecret = secretByPartId.get(currentPart.id) ?? (allSecretsData[0] as PartSecret);
       const allPartsWithSecrets: StemPartWithSecret[] = parts.map((p) => {
         const s = secretByPartId.get(p.id);
@@ -1071,23 +1170,6 @@ Deno.serve(async (req: Request) => {
         ...p.forbidden_tokens,
       ]);
       const recentTurns = (recentTurnsRes.data || []).reverse();
-
-      const [topErrRes, topicMastRes] = await Promise.all([
-        service
-          .from("learner_error_stats")
-          .select("error_type, occurrences")
-          .eq("user_id", userId)
-          .eq("topic_id", currentPart.topic_id)
-          .gt("occurrences", 0)
-          .order("occurrences", { ascending: false })
-          .limit(2),
-        service
-          .from("mastery")
-          .select("weak_subskills")
-          .eq("user_id", userId)
-          .eq("topic_id", currentPart.topic_id)
-          .maybeSingle(),
-      ]);
 
       const recurringErrors = (topErrRes.data || []).map(
         (r: { error_type: string; occurrences: number }) => `${r.error_type} (${r.occurrences}x)`,
@@ -1177,43 +1259,44 @@ Deno.serve(async (req: Request) => {
           typedProfile.last_strike_at,
           nowMs,
         );
-        const { data: updatedProfile } = await service
-          .from("profiles")
-          .update({
-            strike_count: penalty.new_strike_count,
-            last_strike_at: new Date(nowMs).toISOString(),
-            cooldown_until: penalty.cooldown_until,
-            is_locked: penalty.is_locked,
-          })
-          .eq("id", userId)
-          .select("*")
-          .single();
-
-        const { data: flaggedTurn } = await service
-          .from("turns")
-          .insert({
-            session_id: session.id,
-            user_id: userId,
-            turn_index: nextTurnIndex,
-            stem_id: session.current_stem_id,
-            part_id: session.current_part_id,
-            stage_before: session.stage,
-            stage_after: session.stage,
-            student_message: rawMessage,
-            tutor_reply: penalty.canned_reply,
-            verdict: graded.verdict,
-            awarded_marks: 0,
-            max_marks: totalStemMarks,
-            marks_breakdown: [],
-            hint_level_given: 0,
-            is_flagged: true,
-            flag_reason: graded.verdict,
-            prompt_tokens: graded.prompt_tokens,
-            completion_tokens: graded.completion_tokens,
-            cost_micro_rmb: graded.cost_micro_rmb,
-          })
-          .select("*")
-          .single();
+        const [{ data: updatedProfile }, { data: flaggedTurn }] = await Promise.all([
+          service
+            .from("profiles")
+            .update({
+              strike_count: penalty.new_strike_count,
+              last_strike_at: new Date(nowMs).toISOString(),
+              cooldown_until: penalty.cooldown_until,
+              is_locked: penalty.is_locked,
+            })
+            .eq("id", userId)
+            .select("*")
+            .single(),
+          service
+            .from("turns")
+            .insert({
+              session_id: session.id,
+              user_id: userId,
+              turn_index: nextTurnIndex,
+              stem_id: session.current_stem_id,
+              part_id: session.current_part_id,
+              stage_before: session.stage,
+              stage_after: session.stage,
+              student_message: rawMessage,
+              tutor_reply: penalty.canned_reply,
+              verdict: graded.verdict,
+              awarded_marks: 0,
+              max_marks: totalStemMarks,
+              marks_breakdown: [],
+              hint_level_given: 0,
+              is_flagged: true,
+              flag_reason: graded.verdict,
+              prompt_tokens: graded.prompt_tokens,
+              completion_tokens: graded.completion_tokens,
+              cost_micro_rmb: graded.cost_micro_rmb,
+            })
+            .select("*")
+            .single(),
+        ]);
 
         return jsonResponse({
           ok: true,
@@ -1252,38 +1335,51 @@ Deno.serve(async (req: Request) => {
       let unlockedMsSignedUrl: string | null = null;
 
       // Unlock official Mark Scheme PNG on correct answer OR Hint 3 reveal.
-      // For Hint 3 reveal, also generate DeepSeek's clean step-by-step LaTeX explanation (never raw OCR).
-      if (graded.verdict === "correct" || transition.shouldRevealWorkedSolution) {
+      // Run Storage URL signing, optional DeepSeek explanation, and mastery update concurrently!
+      const shouldUnlockMs = graded.verdict === "correct" || transition.shouldRevealWorkedSolution;
+      if (shouldUnlockMs) {
         unlockedMsPath = stemMsImagePath;
-        unlockedMsSignedUrl = await signMarkSchemePath(service, unlockedMsPath);
+      }
 
-        if (transition.shouldRevealWorkedSolution) {
-          let workedSolutionMd = "";
-          if (activeMode === "deepseek") {
-            try {
-              const expl = await generateWorkedExplanationWithDeepSeek({
-                service,
-                apiKey: deepseekApiKey,
-                userId,
-                sessionId: session.id,
-                sourceRef: stemRes.data.source_ref,
-                stemPrompt: stemRes.data.prompt_text,
-                partsWithSecrets: allPartsWithSecrets,
-                studentLastAttempt: rawMessage,
-              });
-              if (expl) {
-                workedSolutionMd = expl.worked_solution_markdown;
-                extraPromptTokens += expl.prompt_tokens;
-                extraCompletionTokens += expl.completion_tokens;
-                extraCostMicroRmb += expl.cost_micro_rmb;
-              }
-            } catch {
-              // Keep official mark-scheme PNG visible even if explanation call errors
-            }
-          }
-          if (workedSolutionMd) {
-            tutorReply += `\n\n**Step-by-Step Explanation:**\n${workedSolutionMd}`;
-          }
+      const [signedUrlRes, explRes, masteryUpdate] = await Promise.all([
+        shouldUnlockMs ? signMarkSchemePath(service, unlockedMsPath) : Promise.resolve(null),
+        shouldUnlockMs && transition.shouldRevealWorkedSolution && activeMode === "deepseek"
+          ? generateWorkedExplanationWithDeepSeek({
+              service,
+              apiKey: deepseekApiKey,
+              userId,
+              sessionId: session.id,
+              sourceRef: stemRes.data.source_ref,
+              stemPrompt: stemRes.data.prompt_text,
+              partsWithSecrets: allPartsWithSecrets,
+              studentLastAttempt: rawMessage,
+            }).catch(() => null)
+          : Promise.resolve(null),
+        updateMasteryAndErrors(service, {
+          userId,
+          topicId: currentPart.topic_id,
+          difficulty: currentPart.difficulty,
+          verdict: graded.verdict,
+          awardedMarks: clampedAwardedMarks,
+          maxMarks: totalStemMarks,
+          attemptsBeforeTurn: session.attempts_on_part,
+          hintLevelBeforeTurn: session.hint_level,
+          hintLevelGiven: transition.hintLevelGiven,
+          revealedWorkedSolution: transition.shouldRevealWorkedSolution,
+          isTransferStem: Boolean(session.is_transfer),
+          errorType: graded.error_type,
+          existingMastery: topicMastRes.data ?? null,
+          hasPreloadedMastery: true,
+        }),
+      ]);
+
+      unlockedMsSignedUrl = signedUrlRes;
+      if (explRes) {
+        extraPromptTokens += explRes.prompt_tokens;
+        extraCompletionTokens += explRes.completion_tokens;
+        extraCostMicroRmb += explRes.cost_micro_rmb;
+        if (explRes.worked_solution_markdown) {
+          tutorReply += `\n\n**Step-by-Step Explanation:**\n${explRes.worked_solution_markdown}`;
         }
       }
 
@@ -1302,22 +1398,6 @@ Deno.serve(async (req: Request) => {
         }
         tutorReply += `\n\n---\n**Question complete (${stemRes.data.source_ref}).** Click **Next Question** below to continue, or **Finish Session** for your summary.`;
       }
-
-      // 6. Update diagnostic learner profile (tutor-writable mastery, unsupervised 0-5, & error stats)
-      const masteryUpdate = await updateMasteryAndErrors(service, {
-        userId,
-        topicId: currentPart.topic_id,
-        difficulty: currentPart.difficulty,
-        verdict: graded.verdict,
-        awardedMarks: clampedAwardedMarks,
-        maxMarks: totalStemMarks,
-        attemptsBeforeTurn: session.attempts_on_part,
-        hintLevelBeforeTurn: session.hint_level,
-        hintLevelGiven: transition.hintLevelGiven,
-        revealedWorkedSolution: transition.shouldRevealWorkedSolution,
-        isTransferStem: Boolean(session.is_transfer),
-        errorType: graded.error_type,
-      });
 
       const masteryNote = masteryUpdate
         ? ` Topic mastery ${masteryUpdate.previousScore.toFixed(1)}->${masteryUpdate.newScore.toFixed(1)}.`
@@ -1338,48 +1418,50 @@ Deno.serve(async (req: Request) => {
         state_summary: updatedSummary,
       };
 
-      const { data: updatedSession, error: upSessErr } = await service
-        .from("sessions")
-        .update(sessionPatch)
-        .eq("id", session.id)
-        .select("*")
-        .single();
+      const [upSessRes, insTurnRes] = await Promise.all([
+        service
+          .from("sessions")
+          .update(sessionPatch)
+          .eq("id", session.id)
+          .select("*")
+          .single(),
+        service
+          .from("turns")
+          .insert({
+            session_id: session.id,
+            user_id: userId,
+            turn_index: nextTurnIndex,
+            stem_id: session.current_stem_id,
+            part_id: currentPart.id,
+            stage_before: session.stage,
+            stage_after: transition.turnStageAfter,
+            student_message: rawMessage,
+            tutor_reply: tutorReply,
+            verdict: graded.verdict,
+            awarded_marks: clampedAwardedMarks,
+            max_marks: totalStemMarks,
+            marks_breakdown: safeMarksBreakdown,
+            error_type: graded.error_type,
+            hint_level_given: transition.hintLevelGiven,
+            is_flagged: false,
+            leak_detected: leakDetected,
+            mark_scheme_image_path: unlockedMsPath,
+            prompt_tokens: graded.prompt_tokens + extraPromptTokens,
+            completion_tokens: graded.completion_tokens + extraCompletionTokens,
+            cost_micro_rmb: graded.cost_micro_rmb + extraCostMicroRmb,
+          })
+          .select("*")
+          .single(),
+      ]);
 
-      if (upSessErr) {
-        return jsonResponse({ error: `Failed to update session: ${upSessErr.message}` }, 500);
+      if (upSessRes.error) {
+        return jsonResponse({ error: `Failed to update session: ${upSessRes.error.message}` }, 500);
       }
-
-      const { data: insertedTurn, error: insTurnErr } = await service
-        .from("turns")
-        .insert({
-          session_id: session.id,
-          user_id: userId,
-          turn_index: nextTurnIndex,
-          stem_id: session.current_stem_id,
-          part_id: currentPart.id,
-          stage_before: session.stage,
-          stage_after: transition.turnStageAfter,
-          student_message: rawMessage,
-          tutor_reply: tutorReply,
-          verdict: graded.verdict,
-          awarded_marks: clampedAwardedMarks,
-          max_marks: totalStemMarks,
-          marks_breakdown: safeMarksBreakdown,
-          error_type: graded.error_type,
-          hint_level_given: transition.hintLevelGiven,
-          is_flagged: false,
-          leak_detected: leakDetected,
-          mark_scheme_image_path: unlockedMsPath,
-          prompt_tokens: graded.prompt_tokens + extraPromptTokens,
-          completion_tokens: graded.completion_tokens + extraCompletionTokens,
-          cost_micro_rmb: graded.cost_micro_rmb + extraCostMicroRmb,
-        })
-        .select("*")
-        .single();
-
-      if (insTurnErr) {
-        return jsonResponse({ error: `Failed to log turn: ${insTurnErr.message}` }, 500);
+      if (insTurnRes.error) {
+        return jsonResponse({ error: `Failed to log turn: ${insTurnRes.error.message}` }, 500);
       }
+      const updatedSession = upSessRes.data;
+      const insertedTurn = insTurnRes.data;
 
       // Sync decayed strike info in returned profile payload
       const effectiveStrikes = effectiveStrikeCount(
@@ -1503,52 +1585,54 @@ Deno.serve(async (req: Request) => {
       let completionTokens = 0;
       let costMicroRmb = 0;
 
-      if (activeMode === "deepseek") {
-        try {
-          const expl = await generateWorkedExplanationWithDeepSeek({
-            service,
-            apiKey: deepseekApiKey,
-            userId,
-            sessionId: session.id,
-            sourceRef: stemRes.data.source_ref,
-            stemPrompt: stemRes.data.prompt_text,
-            partsWithSecrets: allPartsWithSecrets,
-            studentLastAttempt: lastStudentAttempt,
-          });
-          if (expl) {
-            workedSolutionMd = expl.worked_solution_markdown;
-            promptTokens = expl.prompt_tokens;
-            completionTokens = expl.completion_tokens;
-            costMicroRmb = expl.cost_micro_rmb;
-          }
-        } catch (err) {
-          if (err instanceof BudgetCapError) {
-            return jsonResponse({ error: err.message, code: "BUDGET_CAP_REACHED" }, 503);
-          }
-          // Keep official mark-scheme PNG visible even if explanation call errors
-        }
-      }
+      // Run DeepSeek worked explanation, private mark-scheme signing, and mastery update concurrently!
+      let budgetCapErr: BudgetCapError | null = null;
+      const [explResult, unlockedMsSignedUrl, masteryUpdate] = await Promise.all([
+        activeMode === "deepseek"
+          ? generateWorkedExplanationWithDeepSeek({
+              service,
+              apiKey: deepseekApiKey,
+              userId,
+              sessionId: session.id,
+              sourceRef: stemRes.data.source_ref,
+              stemPrompt: stemRes.data.prompt_text,
+              partsWithSecrets: allPartsWithSecrets,
+              studentLastAttempt: lastStudentAttempt,
+            }).catch((err) => {
+              if (err instanceof BudgetCapError) budgetCapErr = err;
+              return null;
+            })
+          : Promise.resolve(null),
+        signMarkSchemePath(service, stemMsImagePath),
+        updateMasteryAndErrors(service, {
+          userId,
+          topicId: currentPart.topic_id,
+          difficulty: currentPart.difficulty,
+          verdict: "incorrect",
+          awardedMarks: 0,
+          maxMarks: totalStemMarks,
+          attemptsBeforeTurn: session.attempts_on_part,
+          hintLevelBeforeTurn: session.hint_level,
+          hintLevelGiven: 0,
+          revealedWorkedSolution: true,
+          isTransferStem: Boolean(session.is_transfer),
+          errorType: null,
+        }),
+      ]);
 
-      const unlockedMsSignedUrl = await signMarkSchemePath(service, stemMsImagePath);
+      if (budgetCapErr) {
+        return jsonResponse({ error: (budgetCapErr as BudgetCapError).message, code: "BUDGET_CAP_REACHED" }, 503);
+      }
+      if (explResult) {
+        workedSolutionMd = explResult.worked_solution_markdown;
+        promptTokens = explResult.prompt_tokens;
+        completionTokens = explResult.completion_tokens;
+        costMicroRmb = explResult.cost_micro_rmb;
+      }
 
       const tutorReply = workedSolutionMd
         ? `**Step-by-Step Explanation:**\n${workedSolutionMd}\n\n---\nTake a moment to review the official mark scheme and key steps above. Click **Next Question** below whenever you're ready.`
         : `Review the official mark scheme above. Click **Next Question** below whenever you're ready — your tutor will pick a confidence-building follow-up.`;
-
-      const masteryUpdate = await updateMasteryAndErrors(service, {
-        userId,
-        topicId: currentPart.topic_id,
-        difficulty: currentPart.difficulty,
-        verdict: "incorrect",
-        awardedMarks: 0,
-        maxMarks: totalStemMarks,
-        attemptsBeforeTurn: session.attempts_on_part,
-        hintLevelBeforeTurn: session.hint_level,
-        hintLevelGiven: 0,
-        revealedWorkedSolution: true,
-        isTransferStem: Boolean(session.is_transfer),
-        errorType: null,
-      });
 
       const nextTurnIndex = (lastTurnRes.data?.turn_index ?? 0) + 1;
       const priorContext: PriorPartContextItem[] = allPartsWithSecrets.map((p) => ({
@@ -1557,54 +1641,56 @@ Deno.serve(async (req: Request) => {
         final_answer: p.final_answer,
       }));
 
-      const { data: updatedSession, error: upSessErr } = await service
-        .from("sessions")
-        .update({
-          stage: "summary",
-          hint_level: 3,
-          prior_part_context: priorContext,
-          state_summary: `Paper ${session.paper}, Stem ${stemRes.data.source_ref} — mark scheme & worked explanation reviewed; ready for next question.`,
-        })
-        .eq("id", session.id)
-        .select("*")
-        .single();
+      const [upSessRes, insTurnRes] = await Promise.all([
+        service
+          .from("sessions")
+          .update({
+            stage: "summary",
+            hint_level: 3,
+            prior_part_context: priorContext,
+            state_summary: `Paper ${session.paper}, Stem ${stemRes.data.source_ref} — mark scheme & worked explanation reviewed; ready for next question.`,
+          })
+          .eq("id", session.id)
+          .select("*")
+          .single(),
+        // stage_after = "teach" cues next_question to treat this stem as "taught" (triggers easy_win routing)
+        service
+          .from("turns")
+          .insert({
+            session_id: session.id,
+            user_id: userId,
+            turn_index: nextTurnIndex,
+            stem_id: session.current_stem_id,
+            part_id: currentPart.id,
+            stage_before: session.stage,
+            stage_after: "teach",
+            student_message: "[Requested mark scheme & explanation]",
+            tutor_reply: tutorReply,
+            verdict: "incorrect",
+            awarded_marks: 0,
+            max_marks: totalStemMarks,
+            marks_breakdown: [],
+            error_type: null,
+            hint_level_given: 0,
+            is_flagged: false,
+            leak_detected: false,
+            mark_scheme_image_path: stemMsImagePath,
+            prompt_tokens: promptTokens,
+            completion_tokens: completionTokens,
+            cost_micro_rmb: costMicroRmb,
+          })
+          .select("*")
+          .single(),
+      ]);
 
-      if (upSessErr) {
-        return jsonResponse({ error: `Failed to update session: ${upSessErr.message}` }, 500);
+      if (upSessRes.error) {
+        return jsonResponse({ error: `Failed to update session: ${upSessRes.error.message}` }, 500);
       }
-
-      // stage_after = "teach" cues next_question to treat this stem as "taught" (triggers easy_win routing)
-      const { data: insertedTurn, error: insTurnErr } = await service
-        .from("turns")
-        .insert({
-          session_id: session.id,
-          user_id: userId,
-          turn_index: nextTurnIndex,
-          stem_id: session.current_stem_id,
-          part_id: currentPart.id,
-          stage_before: session.stage,
-          stage_after: "teach",
-          student_message: "[Requested mark scheme & explanation]",
-          tutor_reply: tutorReply,
-          verdict: "incorrect",
-          awarded_marks: 0,
-          max_marks: totalStemMarks,
-          marks_breakdown: [],
-          error_type: null,
-          hint_level_given: 0,
-          is_flagged: false,
-          leak_detected: false,
-          mark_scheme_image_path: stemMsImagePath,
-          prompt_tokens: promptTokens,
-          completion_tokens: completionTokens,
-          cost_micro_rmb: costMicroRmb,
-        })
-        .select("*")
-        .single();
-
-      if (insTurnErr) {
-        return jsonResponse({ error: `Failed to record reveal turn: ${insTurnErr.message}` }, 500);
+      if (insTurnRes.error) {
+        return jsonResponse({ error: `Failed to record reveal turn: ${insTurnRes.error.message}` }, 500);
       }
+      const updatedSession = upSessRes.data;
+      const insertedTurn = insTurnRes.data;
 
       return jsonResponse({
         ok: true,
@@ -1723,80 +1809,39 @@ Deno.serve(async (req: Request) => {
         return jsonResponse({ error: "Session already finished. Start a new session instead." }, 400);
       }
 
-      // Inspect stems already seen in this session + detailed performance on the last stem
-      const { data: sessTurns } = await service
-        .from("turns")
-        .select("turn_index, stem_id, part_id, stage_after, hint_level_given, verdict, awarded_marks, max_marks, error_type")
-        .eq("session_id", session.id)
-        .order("turn_index", { ascending: true });
-
-      const seenStems = new Set<string>();
-      let maxTurnIdx = 0;
-      let hintsOnLastStem = 0;
-      let taughtOnLastStem = false;
-      const lastStemPartMarks = new Map<string, { earned: number; max: number }>();
-      const lastStemErrors = new Set<string>();
-
-      for (const t of sessTurns || []) {
-        if (t.stem_id) seenStems.add(t.stem_id);
-        if (t.turn_index > maxTurnIdx) maxTurnIdx = t.turn_index;
-        if (t.stem_id && t.stem_id === session.current_stem_id) {
-          if ((t.hint_level_given ?? 0) > 0) hintsOnLastStem += 1;
-          if (t.stage_after === "teach") taughtOnLastStem = true;
-          if (t.error_type) lastStemErrors.add(t.error_type);
-          if (t.part_id && t.verdict !== "system" && t.verdict !== "clarification") {
-            const prev = lastStemPartMarks.get(t.part_id) ?? { earned: 0, max: t.max_marks ?? 0 };
-            prev.earned = Math.max(prev.earned, t.awarded_marks ?? 0);
-            prev.max = Math.max(prev.max, t.max_marks ?? 0);
-            lastStemPartMarks.set(t.part_id, prev);
-          }
-        }
-      }
-
-      let lastStemMarksEarned = 0;
-      let lastStemMarksMax = 0;
-      for (const m of lastStemPartMarks.values()) {
-        lastStemMarksEarned += m.earned;
-        lastStemMarksMax += m.max;
-      }
-
-      let prevDifficulty = 3;
-      let prevTopicId = "";
-      let prevSourceRef = session.current_stem_id ?? "";
-      if (session.current_part_id) {
-        const { data: prevPart } = await service
-          .from("question_parts")
-          .select("difficulty, topic_id")
-          .eq("id", session.current_part_id)
-          .maybeSingle();
-        if (prevPart?.difficulty) prevDifficulty = Number(prevPart.difficulty);
-        if (prevPart?.topic_id) prevTopicId = prevPart.topic_id;
-      }
-      if (session.current_stem_id) {
-        const { data: prevStemRow } = await service
-          .from("question_stems")
-          .select("source_ref")
-          .eq("id", session.current_stem_id)
-          .maybeSingle();
-        if (prevStemRow?.source_ref) prevSourceRef = prevStemRow.source_ref;
-      }
-
-      const stemPerf: "unaided" | "hinted" | "taught" = taughtOnLastStem
-        ? "taught"
-        : hintsOnLastStem > 0
-        ? "hinted"
-        : "unaided";
-
-      const targetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
-
-      // Load full mastery profile (supervised + unsupervised + gaps + weak_subskills), reserved blocks, seen stems, and bank
-      const [topicsRes, masteryRes, errStatsRes, recentSessRes, reservedRes, seenRes, loadedBank] = await Promise.all([
+      // Fetch session turns, previous stem/part metadata, mastery, errors, reserved blocks, seen stems, and cached bank in ONE parallel batch
+      const [
+        sessTurnsRes,
+        prevPartRes,
+        prevStemRes,
+        topicsList,
+        masteryRes,
+        errStatsRes,
+        recentSessRes,
+        reservedRes,
+        seenRes,
+        loadedBank,
+      ] = await Promise.all([
         service
-          .from("topics")
-          .select("id, name, sort_order")
-          .eq("paper", session.paper)
-          .eq("active", true)
-          .order("sort_order", { ascending: true }),
+          .from("turns")
+          .select("turn_index, stem_id, part_id, stage_after, hint_level_given, verdict, awarded_marks, max_marks, error_type")
+          .eq("session_id", session.id)
+          .order("turn_index", { ascending: true }),
+        session.current_part_id
+          ? service
+              .from("question_parts")
+              .select("difficulty, topic_id")
+              .eq("id", session.current_part_id)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        session.current_stem_id
+          ? service
+              .from("question_stems")
+              .select("source_ref")
+              .eq("id", session.current_stem_id)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        loadActiveTopicsForPaper(service, session.paper),
         service
           .from("mastery")
           .select("topic_id, score, self_rating, unaided_correct, total_attempts, total_hints, transfer_success, transfer_attempts, supervised_score, supervised_evidence_count, supervised_last_assessed, unsupervised_score, unsupervised_evidence_count, unsupervised_last_assessed, target_difficulty, weak_subskills")
@@ -1819,7 +1864,49 @@ Deno.serve(async (req: Request) => {
         loadActivePaperStemsWithFirstParts(service, session.paper),
       ]);
 
-      const topicsList = topicsRes.data || [];
+      const sessTurns = sessTurnsRes.data || [];
+      const seenStems = new Set<string>();
+      let maxTurnIdx = 0;
+      let hintsOnLastStem = 0;
+      let taughtOnLastStem = false;
+      const lastStemPartMarks = new Map<string, { earned: number; max: number }>();
+      const lastStemErrors = new Set<string>();
+
+      for (const t of sessTurns) {
+        if (t.stem_id) seenStems.add(t.stem_id);
+        if (t.turn_index > maxTurnIdx) maxTurnIdx = t.turn_index;
+        if (t.stem_id && t.stem_id === session.current_stem_id) {
+          if ((t.hint_level_given ?? 0) > 0) hintsOnLastStem += 1;
+          if (t.stage_after === "teach") taughtOnLastStem = true;
+          if (t.error_type) lastStemErrors.add(t.error_type);
+          if (t.part_id && t.verdict !== "system" && t.verdict !== "clarification") {
+            const prev = lastStemPartMarks.get(t.part_id) ?? { earned: 0, max: t.max_marks ?? 0 };
+            prev.earned = Math.max(prev.earned, t.awarded_marks ?? 0);
+            prev.max = Math.max(prev.max, t.max_marks ?? 0);
+            lastStemPartMarks.set(t.part_id, prev);
+          }
+        }
+      }
+
+      let lastStemMarksEarned = 0;
+      let lastStemMarksMax = 0;
+      for (const m of lastStemPartMarks.values()) {
+        lastStemMarksEarned += m.earned;
+        lastStemMarksMax += m.max;
+      }
+
+      const prevDifficulty = prevPartRes?.data?.difficulty ? Number(prevPartRes.data.difficulty) : 3;
+      const prevTopicId = prevPartRes?.data?.topic_id ?? "";
+      const prevSourceRef = prevStemRes?.data?.source_ref ?? session.current_stem_id ?? "";
+
+      const stemPerf: "unaided" | "hinted" | "taught" = taughtOnLastStem
+        ? "taught"
+        : hintsOnLastStem > 0
+        ? "hinted"
+        : "unaided";
+
+      const targetDifficulty = computeTargetDifficulty(prevDifficulty, stemPerf);
+
       const topicNameById = new Map<string, string>();
       for (const t of topicsList) topicNameById.set(t.id, t.name);
 
@@ -1982,7 +2069,7 @@ Deno.serve(async (req: Request) => {
         stemPerf === "taught" ||
         (lastStemMarksMax > 0 && lastStemMarksEarned / lastStemMarksMax < 0.5);
 
-      let chosenStem: { id: string; source_ref: string; prompt_text: string; total_marks: number } | null = null;
+      let chosenStem: ActiveStemInfo | null = null;
       let chosenPart: PartInfo | null = null;
       let chosenStrategy: "easy_win" | "retry_similar" | "transfer_harder" | "switch_weak_topic" =
         struggled ? "easy_win" : stemPerf === "unaided" ? "transfer_harder" : "switch_weak_topic";
@@ -2045,46 +2132,25 @@ Deno.serve(async (req: Request) => {
           : "Moving to your next recommended question based on your supervised-vs-practice profile.";
       }
 
-      await recordTutorSeenStem(service, userId, chosenStem.id);
-
-      const { data: chosenPartsData } = await service
-        .from("question_parts")
-        .select("part_label, part_order, marks")
-        .eq("stem_id", chosenStem.id)
-        .order("part_order", { ascending: true });
+      const [, { data: chosenPartsData }] = await Promise.all([
+        recordTutorSeenStem(service, userId, chosenStem.id),
+        service
+          .from("question_parts")
+          .select("id, stem_id, part_label, part_order, topic_id, prompt_text, part_image_url, difficulty, marks")
+          .eq("stem_id", chosenStem.id)
+          .order("part_order", { ascending: true }),
+      ]);
 
       const chosenStemParts = (chosenPartsData || []).length > 0
-        ? (chosenPartsData as { part_label: string; marks: number }[])
-        : [{ part_label: chosenPart.part_label, marks: chosenPart.marks }];
+        ? chosenPartsData
+        : [chosenPart];
       const chosenTotalMarks =
-        chosenStemParts.reduce((sum, p) => sum + Number(p.marks || 0), 0) ||
+        chosenStemParts.reduce((sum: number, p: { marks?: number }) => sum + Number(p.marks || 0), 0) ||
         chosenStem.total_marks ||
         chosenPart.marks;
 
       const isTransfer = chosenStrategy === "retry_similar" || chosenStrategy === "transfer_harder";
       const chosenTopicName = topicNameById.get(chosenPart.topic_id) ?? "";
-
-      const { data: updatedSession, error: upErr } = await service
-        .from("sessions")
-        .update({
-          title: `${chosenStem.source_ref}${chosenTopicName ? ` · ${chosenTopicName}` : ""}`,
-          stage: "attempt",
-          is_transfer: isTransfer,
-          selection_strategy: chosenStrategy,
-          current_stem_id: chosenStem.id,
-          current_part_id: chosenPart.id,
-          hint_level: 0,
-          attempts_on_part: 0,
-          prior_part_context: [],
-          state_summary: `Paper ${session.paper}, Stem ${chosenStem.source_ref} (strategy=${chosenStrategy}, difficulty ${chosenPart.difficulty}/5, ${chosenTotalMarks} marks).`,
-        })
-        .eq("id", session.id)
-        .select("*")
-        .single();
-
-      if (upErr) {
-        return jsonResponse({ error: `Could not advance to next question: ${upErr.message}` }, 500);
-      }
 
       const openingReply = buildPngOnlyOpeningReply({
         topicName: chosenTopicName || `${session.paper} Practice`,
@@ -2092,37 +2158,61 @@ Deno.serve(async (req: Request) => {
         reasonForStudent,
       });
 
-      const { data: openTurn, error: openErr } = await service
-        .from("turns")
-        .insert({
-          session_id: session.id,
-          user_id: userId,
-          turn_index: maxTurnIdx + 1,
-          stem_id: chosenStem.id,
-          part_id: chosenPart.id,
-          stage_before: session.stage,
-          stage_after: "attempt",
-          student_message: "",
-          tutor_reply: openingReply,
-          verdict: "system",
-          awarded_marks: 0,
-          max_marks: chosenTotalMarks,
-          marks_breakdown: [],
-          hint_level_given: 0,
-          is_flagged: false,
-        })
-        .select("*")
-        .single();
+      const [upRes, openRes] = await Promise.all([
+        service
+          .from("sessions")
+          .update({
+            title: `${chosenStem.source_ref}${chosenTopicName ? ` · ${chosenTopicName}` : ""}`,
+            stage: "attempt",
+            is_transfer: isTransfer,
+            selection_strategy: chosenStrategy,
+            current_stem_id: chosenStem.id,
+            current_part_id: chosenPart.id,
+            hint_level: 0,
+            attempts_on_part: 0,
+            prior_part_context: [],
+            state_summary: `Paper ${session.paper}, Stem ${chosenStem.source_ref} (strategy=${chosenStrategy}, difficulty ${chosenPart.difficulty}/5, ${chosenTotalMarks} marks).`,
+          })
+          .eq("id", session.id)
+          .select("*")
+          .single(),
+        service
+          .from("turns")
+          .insert({
+            session_id: session.id,
+            user_id: userId,
+            turn_index: maxTurnIdx + 1,
+            stem_id: chosenStem.id,
+            part_id: chosenPart.id,
+            stage_before: session.stage,
+            stage_after: "attempt",
+            student_message: "",
+            tutor_reply: openingReply,
+            verdict: "system",
+            awarded_marks: 0,
+            max_marks: chosenTotalMarks,
+            marks_breakdown: [],
+            hint_level_given: 0,
+            is_flagged: false,
+          })
+          .select("*")
+          .single(),
+      ]);
 
-      if (openErr) {
-        return jsonResponse({ error: `Could not record next question turn: ${openErr.message}` }, 500);
+      if (upRes.error) {
+        return jsonResponse({ error: `Could not advance to next question: ${upRes.error.message}` }, 500);
+      }
+      if (openRes.error) {
+        return jsonResponse({ error: `Could not record next question turn: ${openRes.error.message}` }, 500);
       }
 
       return jsonResponse({
         ok: true,
         mode: activeMode,
-        session: updatedSession,
-        turn: openTurn,
+        session: upRes.data,
+        turn: openRes.data,
+        stem: chosenStem,
+        parts: chosenStemParts,
         strategy: chosenStrategy,
         reason_for_student: reasonForStudent,
         target_difficulty: targetDifficulty,

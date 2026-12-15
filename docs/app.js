@@ -925,16 +925,18 @@
       }
     }
     const stemIds = [...stemIdSet];
+    const missingStemIds = stemIds.filter((id) => !state.stemsById[id]);
+    const missingPartsStemIds = stemIds.filter((id) => !state.partsByStemId[id]);
 
-    const stemsReq = stemIds.length
-      ? supabaseClient.from("question_stems").select("*").in("id", stemIds)
+    const stemsReq = missingStemIds.length
+      ? supabaseClient.from("question_stems").select("*").in("id", missingStemIds)
       : Promise.resolve({ data: [], error: null });
 
-    const partsReq = stemIds.length
+    const partsReq = missingPartsStemIds.length
       ? supabaseClient
           .from("question_parts")
           .select("id, stem_id, part_label, part_order, topic_id, prompt_text, part_image_url, difficulty, marks")
-          .in("stem_id", stemIds)
+          .in("stem_id", missingPartsStemIds)
           .order("part_order", { ascending: true })
       : Promise.resolve({ data: [], error: null });
 
@@ -944,13 +946,13 @@
 
     const [stemsRes, partsRes, signRes] = await Promise.all([stemsReq, partsReq, signReq]);
 
-    const stemsById = {};
-    for (const s of stemsRes.data || []) stemsById[s.id] = s;
+    for (const s of stemsRes.data || []) state.stemsById[s.id] = s;
 
-    const partsByStemId = {};
     for (const p of partsRes.data || []) {
-      if (!partsByStemId[p.stem_id]) partsByStemId[p.stem_id] = [];
-      partsByStemId[p.stem_id].push(p);
+      if (!state.partsByStemId[p.stem_id]) state.partsByStemId[p.stem_id] = [];
+      if (!state.partsByStemId[p.stem_id].some((x) => x.id === p.id)) {
+        state.partsByStemId[p.stem_id].push(p);
+      }
     }
 
     if (signRes?.urls && typeof signRes.urls === "object") {
@@ -958,10 +960,8 @@
     }
 
     state.activeTurns = turns;
-    state.stemsById = stemsById;
-    state.partsByStemId = partsByStemId;
-    state.activeStem = session.current_stem_id ? stemsById[session.current_stem_id] || null : null;
-    state.activeParts = session.current_stem_id ? partsByStemId[session.current_stem_id] || [] : [];
+    state.activeStem = session.current_stem_id ? state.stemsById[session.current_stem_id] || null : null;
+    state.activeParts = session.current_stem_id ? state.partsByStemId[session.current_stem_id] || [] : [];
     syncComposerPlaceholder();
     renderThread();
     syncComposerLockState();
@@ -1429,6 +1429,82 @@
     return data;
   }
 
+  function upsertSessionInState(session) {
+    if (!session || !session.id) return;
+    const rest = state.sessions.filter((s) => s.id !== session.id);
+    state.sessions = [session, ...rest];
+  }
+
+  function appendTurnsDedup(newTurns) {
+    if (!Array.isArray(newTurns) || !newTurns.length) return;
+    const existingIds = new Set(state.activeTurns.map((t) => t.id));
+    for (const t of newTurns) {
+      if (t && t.id && !existingIds.has(t.id)) {
+        state.activeTurns.push(t);
+        existingIds.add(t.id);
+      }
+    }
+    state.activeTurns.sort((a, b) => Number(a.turn_index ?? 0) - Number(b.turn_index ?? 0));
+  }
+
+  /**
+   * Apply an Edge Function response directly into local state and re-render immediately
+   * without triggering 3-5 redundant follow-up Supabase round-trips.
+   * Returns true if applied cleanly; false if caller should fall back to full reload.
+   */
+  function applyEdgeResponseDirect(res, { isNewSession = false } = {}) {
+    if (!res || !res.session || !res.session.id) return false;
+    const session = res.session;
+
+    if (res.profile) {
+      state.profile = { ...state.profile, ...res.profile };
+    }
+    if (res.mark_scheme_signed_url && res.turn?.mark_scheme_image_path) {
+      state.signedMarkSchemes[res.turn.mark_scheme_image_path] = res.mark_scheme_signed_url;
+    }
+
+    const incomingStem = res.stem || res.next_stem || null;
+    const incomingParts = res.parts || res.next_parts || null;
+    if (incomingStem && incomingStem.id) {
+      state.stemsById[incomingStem.id] = incomingStem;
+    }
+    if (incomingStem && incomingStem.id && Array.isArray(incomingParts)) {
+      state.partsByStemId[incomingStem.id] = incomingParts;
+    }
+
+    // Make sure current stem is in memory before direct render (else fall back to selectSession)
+    if (session.current_stem_id && !state.stemsById[session.current_stem_id]) {
+      return false;
+    }
+
+    upsertSessionInState(session);
+
+    if (isNewSession) {
+      state.activeSessionId = session.id;
+      state.activeTurns = [];
+    }
+
+    if (Array.isArray(res.turns) && res.turns.length > 0) {
+      appendTurnsDedup(res.turns);
+    } else if (res.turn) {
+      appendTurnsDedup([res.turn]);
+    }
+
+    state.activeStem = session.current_stem_id ? state.stemsById[session.current_stem_id] || null : null;
+    state.activeParts = session.current_stem_id ? state.partsByStemId[session.current_stem_id] || [] : [];
+
+    els.topbarTitle.textContent = session.title || "Practice Session";
+    els.stagePill.textContent = stageLabel(session.stage);
+    els.stagePill.classList.remove("hidden");
+
+    renderSessionList();
+    syncComposerPlaceholder();
+    renderThread();
+    syncComposerLockState();
+    scrollToBottom();
+    return true;
+  }
+
   async function handleOnboardingNextOrSubmit() {
     if (state.sending) return;
     const total = state.topics.length;
@@ -1459,9 +1535,11 @@
       });
       els.onboardingOverlay.classList.add("hidden");
       showBanner(null, "");
-      await loadProfileAndData();
-      if (res?.session_id) {
-        await selectSession(res.session_id);
+      if (!applyEdgeResponseDirect(res, { isNewSession: true })) {
+        await loadProfileAndData();
+        if (res?.session_id) {
+          await selectSession(res.session_id);
+        }
       }
     } catch (err) {
       showBanner("info", err.message);
@@ -1488,9 +1566,11 @@
       });
       stopPending();
       showBanner(null, "");
-      await loadSessions();
-      if (res?.session_id) {
-        await selectSession(res.session_id);
+      if (!applyEdgeResponseDirect(res, { isNewSession: true })) {
+        await loadSessions();
+        if (res?.session_id) {
+          await selectSession(res.session_id);
+        }
       }
     } catch (err) {
       stopPending();
@@ -1514,14 +1594,10 @@
       });
       stopPending();
       showBanner(null, "");
-      if (res?.mark_scheme_signed_url && res?.turn?.mark_scheme_image_path) {
-        state.signedMarkSchemes[res.turn.mark_scheme_image_path] = res.mark_scheme_signed_url;
+      if (!applyEdgeResponseDirect(res)) {
+        await loadSessions();
+        await selectSession(state.activeSessionId);
       }
-      if (res?.profile) {
-        state.profile = { ...state.profile, ...res.profile };
-      }
-      await loadSessions();
-      await selectSession(state.activeSessionId);
     } catch (err) {
       stopPending();
       renderThread();
@@ -1538,15 +1614,17 @@
     syncComposerLockState();
     startPending("report");
     try {
-      await invokeTutorFunction({
+      const res = await invokeTutorFunction({
         action: "report_question",
         session_id: state.activeSessionId,
         note: "[Flagged: Not part of our curriculum]",
       });
       stopPending();
       showBanner(null, "");
-      await loadSessions();
-      await selectSession(state.activeSessionId);
+      if (!applyEdgeResponseDirect(res)) {
+        await loadSessions();
+        await selectSession(state.activeSessionId);
+      }
     } catch (err) {
       stopPending();
       renderThread();
@@ -1563,14 +1641,16 @@
     syncComposerLockState();
     startPending("next");
     try {
-      await invokeTutorFunction({
+      const res = await invokeTutorFunction({
         action: "next_question",
         session_id: state.activeSessionId,
       });
       stopPending();
       showBanner(null, "");
-      await loadSessions();
-      await selectSession(state.activeSessionId);
+      if (!applyEdgeResponseDirect(res)) {
+        await loadSessions();
+        await selectSession(state.activeSessionId);
+      }
     } catch (err) {
       stopPending();
       renderThread();
@@ -1587,14 +1667,16 @@
     syncComposerLockState();
     startPending("end");
     try {
-      await invokeTutorFunction({
+      const res = await invokeTutorFunction({
         action: "end_session",
         session_id: state.activeSessionId,
       });
       stopPending();
       showBanner(null, "");
-      await loadSessions();
-      await selectSession(state.activeSessionId);
+      if (!applyEdgeResponseDirect(res)) {
+        await loadSessions();
+        await selectSession(state.activeSessionId);
+      }
     } catch (err) {
       stopPending();
       renderThread();
@@ -1634,14 +1716,10 @@
         message: text,
       });
       stopPending();
-      if (res?.mark_scheme_signed_url && res?.turn?.mark_scheme_image_path) {
-        state.signedMarkSchemes[res.turn.mark_scheme_image_path] = res.mark_scheme_signed_url;
+      if (!applyEdgeResponseDirect(res)) {
+        await loadSessions();
+        await selectSession(state.activeSessionId);
       }
-      if (res?.profile) {
-        state.profile = { ...state.profile, ...res.profile };
-      }
-      await loadSessions();
-      await selectSession(state.activeSessionId);
     } catch (err) {
       stopPending();
       // Restore student working if the request failed so they never lose anything
