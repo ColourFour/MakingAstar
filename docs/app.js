@@ -248,6 +248,7 @@
     onboardingRatings: {},
     onboardingStepIdx: 0,
     composerLines: [], // [{ kind: "math"|"text", value: string }]
+    editingLineIdx: null, // index in composerLines currently being edited in place
     mathMode: false,
     sending: false,
     pendingRequest: null, // { kind: "send"|"reveal"|"next"|"start"|"end", studentMessage?: string, stepIdx: number }
@@ -351,6 +352,7 @@
     mathToolbar: document.getElementById("math-toolbar"),
     mathField: document.getElementById("math-field"),
     mathAddLineBtn: document.getElementById("math-add-line-btn"),
+    mathCancelEditBtn: document.getElementById("math-cancel-edit-btn"),
     mathClearBtn: document.getElementById("math-clear-btn"),
     mathExitBtn: document.getElementById("math-exit-btn"),
     katexPreview: document.getElementById("katex-preview"),
@@ -831,25 +833,45 @@
   }
 
   function composeFullSubmissionText() {
+    const liveVal = state.mathMode
+      ? cleanMathFieldValue(els.mathField?.value || "")
+      : els.composerInput.value.trim();
+
     const out = [];
-    for (const line of state.composerLines) {
+    for (let i = 0; i < state.composerLines.length; i++) {
+      if (state.editingLineIdx === i) {
+        if (liveVal) {
+          out.push(state.mathMode ? `$${liveVal}$` : liveVal);
+        }
+        continue;
+      }
+      const line = state.composerLines[i];
       if (line.kind === "math" && line.value.trim()) {
         out.push(`$${line.value.trim()}$`);
       } else if (line.value.trim()) {
         out.push(line.value.trim());
       }
     }
-    if (state.mathMode) {
-      const liveMath = cleanMathFieldValue(els.mathField?.value || "");
-      if (liveMath) out.push(`$${liveMath}$`);
-    } else {
-      const liveText = els.composerInput.value.trim();
-      if (liveText) out.push(liveText);
+    if (state.editingLineIdx === null && liveVal) {
+      out.push(state.mathMode ? `$${liveVal}$` : liveVal);
     }
     return out.join("\n");
   }
 
+  function syncMathEditButtons() {
+    const isEditing = Number.isInteger(state.editingLineIdx);
+    if (els.mathAddLineBtn) {
+      els.mathAddLineBtn.textContent = isEditing
+        ? `✓ Save Step ${state.editingLineIdx + 1}`
+        : "+ Next line";
+    }
+    if (els.mathCancelEditBtn) {
+      els.mathCancelEditBtn.classList.toggle("hidden", !isEditing);
+    }
+  }
+
   function renderComposerLines() {
+    syncMathEditButtons();
     if (!els.composerLines) return;
     if (!state.composerLines.length) {
       els.composerLines.classList.add("hidden");
@@ -861,10 +883,13 @@
     els.composerLines.innerHTML = state.composerLines
       .map((line, idx) => {
         const displaySrc = line.kind === "math" ? `$${line.value}$` : autoFormatStudentMath(line.value);
+        const isEditing = state.editingLineIdx === idx;
         return `
-          <div class="composer-line-item" data-line-idx="${idx}" title="Click to edit this line">
+          <div class="composer-line-item ${isEditing ? "editing" : ""}" data-line-idx="${idx}" title="Tap to edit Step ${idx + 1}">
+            <span class="composer-line-step-tag">${isEditing ? `Editing ${idx + 1}` : `Step ${idx + 1}`}</span>
             <div class="composer-line-body">${formatPlainToHtml(displaySrc)}</div>
-            <button class="composer-line-remove" type="button" data-remove-idx="${idx}" aria-label="Remove line" title="Remove line">✕</button>
+            <span class="composer-line-edit-cue" aria-hidden="true">${isEditing ? "editing" : "✎"}</span>
+            <button class="composer-line-remove" type="button" data-remove-idx="${idx}" aria-label="Remove Step ${idx + 1}" title="Remove line">✕</button>
           </div>
         `;
       })
@@ -875,39 +900,86 @@
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
         const idx = Number(btn.getAttribute("data-remove-idx"));
-        if (Number.isInteger(idx) && idx >= 0 && idx < state.composerLines.length) {
-          state.composerLines.splice(idx, 1);
-          renderComposerLines();
-          updateComposerMetrics();
+        if (!Number.isInteger(idx) || idx < 0 || idx >= state.composerLines.length) return;
+        state.composerLines.splice(idx, 1);
+        if (state.editingLineIdx === idx) {
+          state.editingLineIdx = null;
+          if (state.mathMode && els.mathField) els.mathField.value = "";
+          else els.composerInput.value = "";
+        } else if (state.editingLineIdx !== null && state.editingLineIdx > idx) {
+          state.editingLineIdx -= 1;
         }
+        renderComposerLines();
+        updateComposerMetrics();
       });
     });
 
     els.composerLines.querySelectorAll(".composer-line-item").forEach((row) => {
       row.addEventListener("click", () => {
         const idx = Number(row.getAttribute("data-line-idx"));
-        if (!Number.isInteger(idx) || idx < 0 || idx >= state.composerLines.length) return;
-        const [item] = state.composerLines.splice(idx, 1);
-        renderComposerLines();
-        if (item.kind === "math") {
-          setMathMode(true, { commitActive: true });
-          if (els.mathField) {
-            els.mathField.value = item.value;
-            els.mathField.focus();
-          }
-        } else {
-          setMathMode(false, { commitActive: true });
-          els.composerInput.value = item.value;
-          els.composerInput.focus();
-        }
-        updateComposerMetrics();
+        editComposerLine(idx);
       });
     });
+  }
+
+  function editComposerLine(idx) {
+    if (!Number.isInteger(idx) || idx < 0 || idx >= state.composerLines.length) return;
+    if (state.editingLineIdx === idx) {
+      if (state.mathMode && els.mathField) els.mathField.focus();
+      else els.composerInput.focus();
+      return;
+    }
+
+    // Save whatever is currently in the active input before switching to Step `idx`
+    if (state.mathMode) {
+      commitActiveMathLine();
+    } else {
+      commitActiveTextLine();
+    }
+
+    if (idx >= state.composerLines.length) return;
+    const item = state.composerLines[idx];
+    state.editingLineIdx = idx;
+
+    if (item.kind === "math") {
+      setMathMode(true, { commitActive: false });
+      if (els.mathField) {
+        els.mathField.value = item.value;
+        els.mathField.focus();
+      }
+    } else {
+      setMathMode(false, { commitActive: false, keepFocus: true });
+      els.composerInput.value = item.value;
+      els.composerInput.focus();
+    }
+    renderComposerLines();
+    updateComposerMetrics();
+  }
+
+  function cancelEditingComposerLine() {
+    if (state.editingLineIdx === null) return;
+    state.editingLineIdx = null;
+    if (state.mathMode && els.mathField) els.mathField.value = "";
+    else els.composerInput.value = "";
+    renderComposerLines();
+    updateComposerMetrics();
   }
 
   function commitActiveMathLine() {
     const latex = cleanMathFieldValue(els.mathField?.value || "");
     if (els.mathField) els.mathField.value = "";
+    if (Number.isInteger(state.editingLineIdx) && state.editingLineIdx >= 0 && state.editingLineIdx < state.composerLines.length) {
+      const idx = state.editingLineIdx;
+      state.editingLineIdx = null;
+      if (latex) {
+        state.composerLines[idx] = { kind: "math", value: latex };
+      } else {
+        state.composerLines.splice(idx, 1);
+      }
+      renderComposerLines();
+      updateComposerMetrics();
+      return Boolean(latex);
+    }
     if (!latex) {
       updateComposerMetrics();
       return false;
@@ -920,13 +992,91 @@
 
   function commitActiveTextLine() {
     const txt = els.composerInput.value.trim();
-    if (!txt) return false;
-    state.composerLines.push({ kind: "text", value: txt });
     els.composerInput.value = "";
+    if (Number.isInteger(state.editingLineIdx) && state.editingLineIdx >= 0 && state.editingLineIdx < state.composerLines.length) {
+      const idx = state.editingLineIdx;
+      state.editingLineIdx = null;
+      if (txt) {
+        state.composerLines[idx] = { kind: "text", value: txt };
+      } else {
+        state.composerLines.splice(idx, 1);
+      }
+      renderComposerLines();
+      updateComposerMetrics();
+      return Boolean(txt);
+    }
+    if (!txt) {
+      updateComposerMetrics();
+      return false;
+    }
+    state.composerLines.push({ kind: "text", value: txt });
     renderComposerLines();
     updateComposerMetrics();
     return true;
   }
+
+  function loadPreviousSubmissionForEdit(rawMessage) {
+    const text = String(rawMessage || "").trim();
+    if (!text) return;
+    // Commit anything currently typed first so nothing is lost
+    if (state.mathMode) commitActiveMathLine();
+    else commitActiveTextLine();
+
+    const parsedLines = text
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => {
+        if (l.startsWith("$$") && l.endsWith("$$") && l.length > 4) {
+          return { kind: "math", value: l.slice(2, -2).trim() };
+        }
+        if (l.startsWith("$") && l.endsWith("$") && l.length > 2 && l.indexOf("$", 1) === l.length - 1) {
+          return { kind: "math", value: l.slice(1, -1).trim() };
+        }
+        return { kind: "text", value: l };
+      });
+
+    if (!parsedLines.length) return;
+    state.composerLines = parsedLines;
+    state.editingLineIdx = null;
+    renderComposerLines();
+    updateComposerMetrics();
+    if (els.composerLines) {
+      els.composerLines.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  function forceHideMathVirtualKeyboard() {
+    try {
+      if (els.mathField && typeof els.mathField.executeCommand === "function") {
+        els.mathField.executeCommand("hideVirtualKeyboard");
+      }
+    } catch (_err) { /* ignore */ }
+    try {
+      if (window.mathVirtualKeyboard && typeof window.mathVirtualKeyboard.hide === "function") {
+        window.mathVirtualKeyboard.hide({ animate: false });
+      }
+    } catch (_err) { /* ignore */ }
+    try {
+      if (els.mathField && typeof els.mathField.blur === "function") {
+        els.mathField.blur();
+      }
+      if (document.activeElement && typeof document.activeElement.blur === "function" && document.activeElement !== els.composerInput) {
+        document.activeElement.blur();
+      }
+    } catch (_err) { /* ignore */ }
+  }
+
+  function configureMathFieldForIpad() {
+    if (!els.mathField) return;
+    try {
+      // Prevent MathLive from hijacking older iPad screens with an auto-popup virtual keyboard
+      els.mathField.mathVirtualKeyboardPolicy = "manual";
+      els.mathField.setAttribute("math-virtual-keyboard-policy", "manual");
+    } catch (_err) { /* ignore */ }
+  }
+
+  let lastMathToggleTs = 0;
 
   function setMathMode(open, options = { commitActive: true }) {
     const shouldCommit = options?.commitActive !== false;
@@ -934,6 +1084,7 @@
       if (shouldCommit) commitActiveTextLine();
     } else if (!open && state.mathMode) {
       if (shouldCommit) commitActiveMathLine();
+      else state.editingLineIdx = null;
     }
 
     state.mathMode = Boolean(open);
@@ -949,25 +1100,51 @@
     els.mathToggleBtn.setAttribute("aria-expanded", String(state.mathMode));
     els.mathToggleBtn.setAttribute("aria-pressed", String(state.mathMode));
 
+    const isCoarsePointer = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+
     if (state.mathMode) {
-      if (els.mathField) els.mathField.focus();
-    } else {
-      if (els.mathField && typeof els.mathField.blur === "function") {
-        els.mathField.blur();
-      }
-      if (window.mathVirtualKeyboard && typeof window.mathVirtualKeyboard.hide === "function") {
+      configureMathFieldForIpad();
+      if (els.mathField) {
         try {
-          window.mathVirtualKeyboard.hide();
-        } catch (_err) {
-          // ignore if virtual keyboard not initialized
-        }
+          els.mathField.focus();
+        } catch (_err) { /* ignore */ }
       }
-      if (!els.composerInput.disabled) {
-        els.composerInput.focus();
+    } else {
+      forceHideMathVirtualKeyboard();
+      // Safety sweep for older iPad Safari where blur/VK hide can race
+      setTimeout(forceHideMathVirtualKeyboard, 120);
+      if (!els.composerInput.disabled && (!isCoarsePointer || options?.keepFocus)) {
+        try {
+          els.composerInput.focus();
+        } catch (_err) { /* ignore */ }
       }
     }
+    syncMathEditButtons();
     updateComposerMetrics();
   }
+
+  /* ---------- Older iPad / Mobile VisualViewport Boundary Sync ---------- */
+
+  function syncViewportHeight() {
+    const vv = window.visualViewport;
+    const h = vv && Number.isFinite(vv.height) && vv.height > 200 ? Math.round(vv.height) : window.innerHeight;
+    if (h > 0) {
+      document.documentElement.style.setProperty("--app-h", `${h}px`);
+    }
+    if (vv && (vv.offsetTop > 0 || window.scrollY > 0)) {
+      try {
+        window.scrollTo(0, 0);
+      } catch (_err) { /* ignore */ }
+    }
+  }
+
+  syncViewportHeight();
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncViewportHeight);
+    window.visualViewport.addEventListener("scroll", syncViewportHeight);
+  }
+  window.addEventListener("resize", syncViewportHeight);
+  window.addEventListener("orientationchange", () => setTimeout(syncViewportHeight, 150));
 
   /* ---------- Data Loading (SELECT-only RLS) ---------- */
 
@@ -1474,9 +1651,18 @@
           `);
         } else {
           const formattedStudent = autoFormatStudentMath(turn.student_message);
+          const canEditRetry =
+            turn.stem_id === session.current_stem_id &&
+            session.stage !== "completed" &&
+            session.stage !== "summary" &&
+            !state.profile?.is_locked;
+          const editBtn = canEditRetry
+            ? `<button type="button" class="btn-edit-prev-work" data-edit-prev-turn="${escapeHtml(turn.id)}" title="Load these steps back into the editor to edit and resubmit">✎ Edit steps</button>`
+            : "";
           blocks.push(`
             <div class="msg-row student">
               <div class="msg-bubble">${formatPlainToHtml(formattedStudent)}</div>
+              ${editBtn}
             </div>
           `);
         }
@@ -1698,6 +1884,16 @@
         saveBtn.addEventListener("click", handleSaveEditedMarks);
       }
     }
+
+    els.threadInner.querySelectorAll("[data-edit-prev-turn]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tid = btn.getAttribute("data-edit-prev-turn");
+        const matchedTurn = state.activeTurns.find((t) => t.id === tid);
+        if (matchedTurn?.student_message) {
+          loadPreviousSubmissionForEdit(matchedTurn.student_message);
+        }
+      });
+    });
 
     els.threadInner.querySelectorAll('[data-action="report-question"]').forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2231,6 +2427,7 @@
 
     state.sending = true;
     state.composerLines = [];
+    state.editingLineIdx = null;
     els.composerInput.value = "";
     if (els.mathField) els.mathField.value = "";
     renderComposerLines();
@@ -2609,6 +2806,7 @@
     state.signedMarkSchemes = {};
     state.onboardingStepIdx = 0;
     state.composerLines = [];
+    state.editingLineIdx = null;
     state.activeWarningBanner = null;
     if (state.mathMode) setMathMode(false, { commitActive: false });
     renderComposerLines();
@@ -2694,6 +2892,10 @@
   });
 
   if (els.mathField) {
+    configureMathFieldForIpad();
+    if (window.customElements && typeof window.customElements.whenDefined === "function") {
+      window.customElements.whenDefined("math-field").then(configureMathFieldForIpad).catch(() => {});
+    }
     els.mathField.addEventListener("input", updateComposerMetrics);
     // Capture-phase keydown so MathLive cannot swallow Escape
     els.mathField.addEventListener(
@@ -2711,7 +2913,10 @@
           els.mathField.focus();
         } else if (e.key === "Enter" && !e.shiftKey) {
           e.preventDefault();
-          if (!els.sendBtn.disabled) {
+          if (state.editingLineIdx !== null) {
+            commitActiveMathLine();
+            els.mathField.focus();
+          } else if (!els.sendBtn.disabled) {
             els.composerForm.requestSubmit();
           }
         }
@@ -2720,14 +2925,37 @@
     );
   }
 
-  if (els.mathExitBtn) {
-    els.mathExitBtn.addEventListener("click", () => {
-      setMathMode(false, { commitActive: true });
-    });
+  function bindTouchSafeAction(el, handler) {
+    if (!el) return;
+    let lastHandled = 0;
+    const invoke = (e) => {
+      const now = Date.now();
+      if (now - lastHandled < 280) return;
+      lastHandled = now;
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      handler();
+    };
+    // pointerdown fires BEFORE iPad Safari blur/keyboard collapse can swallow the tap
+    el.addEventListener("pointerdown", invoke);
+    el.addEventListener("click", invoke);
   }
 
-  els.mathToggleBtn.addEventListener("click", () => {
+  bindTouchSafeAction(els.mathExitBtn, () => {
+    setMathMode(false, { commitActive: true });
+  });
+
+  bindTouchSafeAction(els.mathToggleBtn, () => {
+    const now = Date.now();
+    if (now - lastMathToggleTs < 220) return;
+    lastMathToggleTs = now;
     setMathMode(!state.mathMode, { commitActive: true });
+  });
+
+  bindTouchSafeAction(els.mathCancelEditBtn, () => {
+    cancelEditingComposerLine();
   });
 
   if (els.partTemplateBtn) {
@@ -2738,7 +2966,7 @@
   }
 
   els.mathToolbar.querySelectorAll(".math-chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
+    bindTouchSafeAction(chip, () => {
       const latex = chip.getAttribute("data-latex");
       if (latex && els.mathField && typeof els.mathField.executeCommand === "function") {
         els.mathField.executeCommand(["insert", latex]);
@@ -2748,14 +2976,12 @@
     });
   });
 
-  if (els.mathAddLineBtn) {
-    els.mathAddLineBtn.addEventListener("click", () => {
-      commitActiveMathLine();
-      if (els.mathField) els.mathField.focus();
-    });
-  }
+  bindTouchSafeAction(els.mathAddLineBtn, () => {
+    commitActiveMathLine();
+    if (els.mathField) els.mathField.focus();
+  });
 
-  els.mathClearBtn.addEventListener("click", () => {
+  bindTouchSafeAction(els.mathClearBtn, () => {
     if (els.mathField) {
       els.mathField.value = "";
       els.mathField.focus();

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>MakingAstar — CAIE 9709 AI Tutor</title>
 
   <!-- Warm TLS/DNS connections early for faster login & first turn -->
@@ -250,13 +250,14 @@
               </div>
               <div class="math-toolbar-right">
                 <button id="math-add-line-btn" class="btn-tool" type="button" title="Save this math line and start another line (Shift+Enter)">+ Next line</button>
+                <button id="math-cancel-edit-btn" class="btn-ghost hidden" type="button" title="Cancel editing this step">Cancel</button>
                 <button id="math-clear-btn" class="btn-ghost" type="button">Clear</button>
-                <button id="math-exit-btn" class="btn-ghost" type="button" title="Exit visual math editor (Esc)">✕ Exit Math</button>
+                <button id="math-exit-btn" class="btn-math-exit" type="button" title="Exit visual math editor (Esc)">✕ Back to Text</button>
               </div>
             </div>
 
-            <!-- Unified Visual Math Field (replaces textarea seamlessly when ∑ Math is active) -->
-            <math-field id="math-field" class="unified-math-field hidden" virtual-keyboard-mode="manual" placeholder="Type or click math buttons above..."></math-field>
+            <!-- Unified Visual Math Field (manual VK policy prevents older iPad keyboard hijacking) -->
+            <math-field id="math-field" class="unified-math-field hidden" math-virtual-keyboard-policy="manual" placeholder="Type or tap math buttons above..."></math-field>
 
             <!-- Live rendered math preview for plain-text shortcuts (no raw LaTeX ever shown) -->
             <div id="katex-preview" class="katex-preview hidden">
