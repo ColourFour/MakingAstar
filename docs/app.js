@@ -2929,6 +2929,7 @@
     if (!el) return;
     let lastHandled = 0;
     const invoke = (e) => {
+      if (el.disabled) return;
       const now = Date.now();
       if (now - lastHandled < 280) return;
       lastHandled = now;
