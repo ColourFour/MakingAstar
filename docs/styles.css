@@ -333,12 +333,13 @@ select {
 .app-shell {
   height: 100vh;
   height: 100dvh;
-  height: var(--app-h, 100dvh);
-  max-height: var(--app-h, 100dvh);
+  height: calc(var(--app-h, 100dvh) - var(--math-vk-h, 0px));
+  max-height: calc(var(--app-h, 100dvh) - var(--math-vk-h, 0px));
   width: 100%;
   max-width: 100%;
   display: flex;
   overflow: hidden;
+  transition: height 0.12s ease;
 }
 
 .sidebar {
@@ -1580,20 +1581,26 @@ select {
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  min-height: 52px;
+  min-height: 54px;
   max-height: 140px;
   overflow-x: auto;
   overflow-y: auto;
-  padding: 8px 4px;
-  border: none;
+  padding: 10px 12px;
+  border: 1px solid rgba(96, 165, 250, 0.45);
   border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text);
-  font-size: 18px;
+  background: rgba(15, 23, 42, 0.65);
+  color: #f8fafc;
+  font-size: 19px;
   outline: none;
   --caret-color: #60a5fa;
+  --text-highlight-background-color: rgba(59, 130, 246, 0.25);
   --selection-background-color: rgba(59, 130, 246, 0.35);
   --contains-highlight-background-color: rgba(59, 130, 246, 0.14);
+}
+
+.unified-math-field:focus-within {
+  border-color: #60a5fa;
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.24);
 }
 
 .katex-preview {

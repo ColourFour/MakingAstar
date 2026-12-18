@@ -810,6 +810,7 @@
     if (state.cooldownTimer) clearInterval(state.cooldownTimer);
     state.cooldownTimer = setInterval(() => {
       if (state.profile) syncComposerLockState();
+      if (state.mathMode) syncMathVirtualKeyboardInset();
     }, 1000);
   }
 
@@ -1046,7 +1047,43 @@
     }
   }
 
+  function syncMathVirtualKeyboardInset() {
+    let kbH = 0;
+    try {
+      const vk = window.mathVirtualKeyboard;
+      if (vk && vk.visible) {
+        const rect = vk.boundingRect;
+        if (rect && Number.isFinite(rect.height) && rect.height > 0) {
+          kbH = Math.ceil(rect.height);
+        }
+      }
+      if (kbH === 0 && state.mathMode) {
+        const bodyPb = parseFloat(document.body.style.paddingBottom || "0");
+        if (Number.isFinite(bodyPb) && bodyPb > 40) {
+          kbH = Math.ceil(bodyPb);
+        }
+      }
+    } catch (_err) { /* ignore */ }
+    const prev = document.documentElement.style.getPropertyValue("--math-vk-h");
+    const next = `${kbH}px`;
+    if (prev !== next) {
+      document.documentElement.style.setProperty("--math-vk-h", next);
+      if (kbH > 0) {
+        requestAnimationFrame(() => {
+          if (els.threadScroll) els.threadScroll.scrollTop = els.threadScroll.scrollHeight;
+        });
+      }
+    }
+  }
+
   function forceHideMathVirtualKeyboard() {
+    document.documentElement.style.setProperty("--math-vk-h", "0px");
+    try {
+      if (els.mathField) {
+        els.mathField.mathVirtualKeyboardPolicy = "manual";
+        els.mathField.setAttribute("math-virtual-keyboard-policy", "manual");
+      }
+    } catch (_err) { /* ignore */ }
     try {
       if (els.mathField && typeof els.mathField.executeCommand === "function") {
         els.mathField.executeCommand("hideVirtualKeyboard");
@@ -1067,13 +1104,40 @@
     } catch (_err) { /* ignore */ }
   }
 
-  function configureMathFieldForIpad() {
+  let mathVkBound = false;
+
+  function configureMathFieldForIpad(allowAutoOnTouch = false) {
     if (!els.mathField) return;
+    const isCoarsePointer = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
+    const policy = allowAutoOnTouch && isCoarsePointer ? "auto" : "manual";
     try {
-      // Prevent MathLive from hijacking older iPad screens with an auto-popup virtual keyboard
-      els.mathField.mathVirtualKeyboardPolicy = "manual";
-      els.mathField.setAttribute("math-virtual-keyboard-policy", "manual");
+      els.mathField.mathVirtualKeyboardPolicy = policy;
+      els.mathField.setAttribute("math-virtual-keyboard-policy", policy);
     } catch (_err) { /* ignore */ }
+
+    if (!mathVkBound && window.mathVirtualKeyboard && typeof window.mathVirtualKeyboard.addEventListener === "function") {
+      mathVkBound = true;
+      window.mathVirtualKeyboard.addEventListener("geometrychange", syncMathVirtualKeyboardInset);
+      window.mathVirtualKeyboard.addEventListener("virtual-keyboard-toggle", () => {
+        syncMathVirtualKeyboardInset();
+        setTimeout(syncMathVirtualKeyboardInset, 160);
+      });
+    }
+  }
+
+  function focusMathFieldReliably() {
+    if (!els.mathField || !state.mathMode) return;
+    const tryFocus = () => {
+      if (!els.mathField || !state.mathMode || els.mathField.classList.contains("hidden")) return;
+      try {
+        els.mathField.focus();
+      } catch (_err) { /* ignore */ }
+    };
+    tryFocus();
+    requestAnimationFrame(() => {
+      tryFocus();
+      setTimeout(tryFocus, 60);
+    });
   }
 
   let lastMathToggleTs = 0;
@@ -1103,20 +1167,28 @@
     const isCoarsePointer = Boolean(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
 
     if (state.mathMode) {
-      configureMathFieldForIpad();
-      if (els.mathField) {
-        try {
-          els.mathField.focus();
-        } catch (_err) { /* ignore */ }
+      configureMathFieldForIpad(true);
+      focusMathFieldReliably();
+      // On touch devices (iPads), open MathLive's keyboard and lift the composer cleanly above it
+      if (isCoarsePointer && window.mathVirtualKeyboard && typeof window.mathVirtualKeyboard.show === "function") {
+        requestAnimationFrame(() => {
+          try {
+            window.mathVirtualKeyboard.show();
+            syncMathVirtualKeyboardInset();
+            setTimeout(syncMathVirtualKeyboardInset, 180);
+          } catch (_err) { /* ignore */ }
+        });
       }
     } else {
       forceHideMathVirtualKeyboard();
       // Safety sweep for older iPad Safari where blur/VK hide can race
       setTimeout(forceHideMathVirtualKeyboard, 120);
       if (!els.composerInput.disabled && (!isCoarsePointer || options?.keepFocus)) {
-        try {
-          els.composerInput.focus();
-        } catch (_err) { /* ignore */ }
+        requestAnimationFrame(() => {
+          try {
+            els.composerInput.focus();
+          } catch (_err) { /* ignore */ }
+        });
       }
     }
     syncMathEditButtons();
@@ -2892,11 +2964,18 @@
   });
 
   if (els.mathField) {
-    configureMathFieldForIpad();
+    configureMathFieldForIpad(false);
     if (window.customElements && typeof window.customElements.whenDefined === "function") {
-      window.customElements.whenDefined("math-field").then(configureMathFieldForIpad).catch(() => {});
+      window.customElements.whenDefined("math-field").then(() => configureMathFieldForIpad(state.mathMode)).catch(() => {});
     }
     els.mathField.addEventListener("input", updateComposerMetrics);
+    els.mathField.addEventListener("focus", () => {
+      syncMathVirtualKeyboardInset();
+      setTimeout(syncMathVirtualKeyboardInset, 160);
+    });
+    els.mathField.addEventListener("blur", () => {
+      setTimeout(syncMathVirtualKeyboardInset, 160);
+    });
     // Capture-phase keydown so MathLive cannot swallow Escape
     els.mathField.addEventListener(
       "keydown",
@@ -2948,12 +3027,26 @@
     setMathMode(false, { commitActive: true });
   });
 
-  bindTouchSafeAction(els.mathToggleBtn, () => {
-    const now = Date.now();
-    if (now - lastMathToggleTs < 220) return;
-    lastMathToggleTs = now;
-    setMathMode(!state.mathMode, { commitActive: true });
-  });
+  // Use click when entering ∑ Math so browser preserves user-gesture focus into Shadow DOM math-field;
+  // use pointerdown when exiting ← Text so iPad keyboard collapse never swallows the tap.
+  if (els.mathToggleBtn) {
+    els.mathToggleBtn.addEventListener("pointerdown", (e) => {
+      if (els.mathToggleBtn.disabled || !state.mathMode) return;
+      const now = Date.now();
+      if (now - lastMathToggleTs < 280) return;
+      lastMathToggleTs = now;
+      e.preventDefault();
+      e.stopPropagation();
+      setMathMode(false, { commitActive: true });
+    });
+    els.mathToggleBtn.addEventListener("click", () => {
+      if (els.mathToggleBtn.disabled) return;
+      const now = Date.now();
+      if (now - lastMathToggleTs < 280) return;
+      lastMathToggleTs = now;
+      setMathMode(!state.mathMode, { commitActive: true });
+    });
+  }
 
   bindTouchSafeAction(els.mathCancelEditBtn, () => {
     cancelEditingComposerLine();
